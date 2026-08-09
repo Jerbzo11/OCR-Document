@@ -2,6 +2,17 @@
 <svg viewBox="0 0 24 24" width="18" height="18" fill="{{ 'currentColor' if filled else 'none' }}" stroke="currentColor" stroke-width="2"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.8 6.4 20.2l1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg>
 {%- endmacro %}
 
+{% macro user_avatar(person, size_class='avatar-sm', tone=None) -%}
+{% set has_image = person.avatar_path and person.id %}
+<span class="avatar {{ size_class }} {% if has_image %}has-image{% elif tone is not none %}avatar-tone-{{ tone }}{% endif %}" title="{{ person.email or person.username or '' }}">
+  {% if has_image %}
+  <img src="/api/users/{{ person.id }}/avatar?v={{ person.avatar_path }}" alt="">
+  {% else %}
+  {{ person.initials or '?' }}
+  {% endif %}
+</span>
+{%- endmacro %}
+
 {% macro documents_table(rows, empty_query_message, empty_default_html, page_mode='documents', current_folder_id=None) %}
 {% if rows %}
 <div class="table-wrap">

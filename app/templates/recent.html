@@ -1,5 +1,5 @@
 {% extends "app_shell.html" %}
-{% from "macros.html" import star_icon %}
+{% from "macros.html" import star_icon, user_avatar %}
 {% block content %}
 <section class="page-title-row">
   <div>
@@ -129,7 +129,7 @@
           <td><span class="type-badge type-{{ row.ext }}">{{ row.type_badge }}</span></td>
           <td>
             <div class="shared-by-cell">
-              <div class="avatar avatar-sm">{{ row.opened_by.initials }}</div>
+              {{ user_avatar(row.opened_by, 'avatar-sm', (row.opened_by.id % 4) if row.opened_by.id else 0) }}
               <div>
                 <strong>{{ row.opened_by.username }}</strong>
                 <small>{{ row.opened_by.email }}</small>
@@ -203,6 +203,6 @@
 </section>
 
 {% include "partials/doc_modals.html" %}
-<script src="/static/js/dashboard.js?v=recent2"></script>
+<script src="/static/js/dashboard.js?v=comments7"></script>
 <script src="/static/js/share.js?v=share2"></script>
 {% endblock %}

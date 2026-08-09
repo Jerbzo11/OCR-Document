@@ -1,13 +1,15 @@
-from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from app.dependencies import (
+    CurrentUser,
     DbSession,
     OptionalUser,
     create_session_token,
 )
 from app.config import settings
+from app.models.user import User
 from app.services import auth_service
 
 router = APIRouter(tags=["auth"])
@@ -112,3 +114,31 @@ async def logout():
     response = RedirectResponse(url="/login", status_code=303)
     response.delete_cookie(settings.session_cookie_name)
     return response
+
+
+@router.get("/api/users/{user_id}/avatar")
+async def user_avatar(user_id: int, db: DbSession):
+    user = db.get(User, user_id)
+    if user is None or not user.avatar_path:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No avatar")
+    path = settings.upload_dir / user.avatar_path
+    if not path.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No avatar")
+    return FileResponse(path, media_type="image/jpeg", filename=path.name)
+
+
+@router.post("/api/profile/avatar")
+async def upload_profile_avatar(
+    user: CurrentUser,
+    db: DbSession,
+    file: UploadFile = File(...),
+):
+    raw = await file.read()
+    try:
+        updated = auth_service.save_user_avatar(db, user, raw, file.filename or "avatar.jpg")
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    return {
+        "ok": True,
+        "avatar_url": f"/api/users/{updated.id}/avatar?v={updated.avatar_path}",
+    }

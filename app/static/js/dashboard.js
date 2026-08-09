@@ -46,11 +46,13 @@
   const previewTabs = document.querySelectorAll(".preview-tab");
 
   const POLL_MS = 2000;
+  const COMMENTS_POLL_MS = 3000;
   let pendingDeleteId = null;
   let pendingDeleteKind = "document";
   let shareDocumentId = null;
   let selectedRecipients = [];
   let suggestTimer = null;
+  let commentsPollTimer = null;
 
   function activeRows() {
     if (!table) return [];
@@ -139,6 +141,7 @@
     if (commentsThread) commentsThread.innerHTML = "";
     if (commentInput) commentInput.value = "";
     if (commentsCount) commentsCount.textContent = "0";
+    stopCommentsPoll();
     setPreviewTab("preview");
     currentPreview = { id: null, name: null, kind: null, sizeLabel: "" };
   }
@@ -156,6 +159,16 @@
     if (panelComments) {
       panelComments.classList.toggle("is-active", tabName === "comments");
       panelComments.hidden = tabName !== "comments";
+    }
+    if (panel) {
+      const enteringComments =
+        tabName === "comments" && !panel.classList.contains("comments-open");
+      panel.classList.toggle("comments-open", tabName === "comments");
+      if (enteringComments && isMobileCommentsLayout()) {
+        setComposeExpanded(false);
+      } else if (tabName === "comments" && !isMobileCommentsLayout()) {
+        setComposeExpanded(true);
+      }
     }
   }
 
@@ -238,15 +251,65 @@
     if (folderDialog) folderDialog.hidden = true;
   }
 
+  function renderAuthorAvatar(author) {
+    const person = author || {};
+    const tone = Number(person.id || 0) % 4;
+    if (person.avatar_path && person.id) {
+      return (
+        '<span class="avatar avatar-sm has-image" title="' +
+        escapeHtml(person.username || "") +
+        '">' +
+        '<img src="/api/users/' +
+        encodeURIComponent(person.id) +
+        "/avatar?v=" +
+        encodeURIComponent(person.avatar_path) +
+        '" alt="">' +
+        "</span>"
+      );
+    }
+    return (
+      '<span class="avatar avatar-sm avatar-tone-' +
+      tone +
+      '" title="' +
+      escapeHtml(person.username || "") +
+      '">' +
+      escapeHtml(person.initials || "?") +
+      "</span>"
+    );
+  }
+
+  function isMobileCommentsLayout() {
+    return window.matchMedia("(max-width: 900px)").matches;
+  }
+
+  function setComposeExpanded(expanded) {
+    if (!commentForm) return;
+    if (!isMobileCommentsLayout()) {
+      commentForm.classList.remove("is-collapsed");
+      if (commentsAddBtn) {
+        commentsAddBtn.setAttribute("aria-expanded", "true");
+        commentsAddBtn.innerHTML = '<span aria-hidden="true">+</span> Add Comment';
+      }
+      return;
+    }
+    commentForm.classList.toggle("is-collapsed", !expanded);
+    if (commentsAddBtn) {
+      commentsAddBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+      commentsAddBtn.innerHTML = expanded
+        ? "Hide composer"
+        : '<span aria-hidden="true">+</span> Add Comment';
+    }
+  }
+
   function renderComment(comment) {
     const author = comment.author || {};
     return (
       '<article class="comment-card' +
       (comment.is_mine ? " is-mine" : "") +
+      '" data-comment-id="' +
+      escapeHtml(String(comment.id || "")) +
       '">' +
-      '<div class="avatar avatar-sm">' +
-      escapeHtml(author.initials || "?") +
-      "</div>" +
+      renderAuthorAvatar(author) +
       '<div class="comment-card-main">' +
       '<div class="comment-card-top">' +
       "<strong>" +
@@ -276,34 +339,117 @@
     }
   }
 
-  async function loadComments(documentId) {
-    if (!commentsThread) return;
-    commentsThread.innerHTML = '<p class="comments-empty">Loading comments…</p>';
+  function stopCommentsPoll() {
+    if (commentsPollTimer) {
+      window.clearInterval(commentsPollTimer);
+      commentsPollTimer = null;
+    }
+  }
+
+  function startCommentsPoll() {
+    stopCommentsPoll();
+    commentsPollTimer = window.setInterval(function () {
+      if (!currentPreview.id || !panel || panel.hidden) {
+        stopCommentsPoll();
+        return;
+      }
+      refreshComments(currentPreview.id, { silent: true });
+    }, COMMENTS_POLL_MS);
+  }
+
+  function isNearCommentsBottom() {
+    if (!commentsThread) return true;
+    const remaining =
+      commentsThread.scrollHeight -
+      commentsThread.scrollTop -
+      commentsThread.clientHeight;
+    return remaining < 96;
+  }
+
+  async function refreshComments(documentId, options) {
+    if (!commentsThread || !documentId) return;
+    const silent = !!(options && options.silent);
+
+    if (!silent) {
+      commentsThread.innerHTML = '<p class="comments-empty">Loading comments…</p>';
+    }
+
     try {
       const res = await fetch("/api/documents/" + documentId + "/comments", {
         credentials: "same-origin",
         headers: { Accept: "application/json" },
       });
       if (!res.ok) {
-        commentsThread.innerHTML =
-          '<p class="comments-empty">Comments unavailable for this file.</p>';
-        updateCommentsCount(0);
+        if (!silent) {
+          commentsThread.innerHTML =
+            '<p class="comments-empty">Comments unavailable for this file.</p>';
+          updateCommentsCount(0);
+        }
         return;
       }
+      if (String(currentPreview.id) !== String(documentId)) return;
+
       const data = await res.json();
       const comments = data.comments || [];
       updateCommentsCount(comments.length);
-      if (!comments.length) {
-        commentsThread.innerHTML =
-          '<p class="comments-empty">No comments yet. Start the conversation.</p>';
+
+      if (!silent) {
+        if (!comments.length) {
+          commentsThread.innerHTML =
+            '<p class="comments-empty">No comments yet. Start the conversation.</p>';
+          return;
+        }
+        commentsThread.innerHTML = comments.map(renderComment).join("");
+        commentsThread.scrollTop = commentsThread.scrollHeight;
         return;
       }
-      commentsThread.innerHTML = comments.map(renderComment).join("");
-      commentsThread.scrollTop = commentsThread.scrollHeight;
+
+      // Silent live update: append only new comments, keep scroll when reading older ones.
+      if (!comments.length) {
+        if (!commentsThread.querySelector(".comment-card")) {
+          commentsThread.innerHTML =
+            '<p class="comments-empty">No comments yet. Start the conversation.</p>';
+        }
+        return;
+      }
+
+      const existing = {};
+      commentsThread.querySelectorAll(".comment-card[data-comment-id]").forEach(function (el) {
+        existing[el.getAttribute("data-comment-id")] = true;
+      });
+
+      const stickToBottom = isNearCommentsBottom();
+      let added = false;
+      const empty = commentsThread.querySelector(".comments-empty");
+
+      comments.forEach(function (comment) {
+        const id = String(comment.id || "");
+        if (!id || existing[id]) return;
+        if (empty) commentsThread.innerHTML = "";
+        commentsThread.insertAdjacentHTML("beforeend", renderComment(comment));
+        existing[id] = true;
+        added = true;
+      });
+
+      const renderedCount = commentsThread.querySelectorAll(".comment-card").length;
+      if (renderedCount !== comments.length) {
+        commentsThread.innerHTML = comments.map(renderComment).join("");
+        added = true;
+      }
+
+      if (added && stickToBottom) {
+        commentsThread.scrollTop = commentsThread.scrollHeight;
+      }
     } catch (_err) {
-      commentsThread.innerHTML =
-        '<p class="comments-empty">Could not load comments.</p>';
+      if (!silent) {
+        commentsThread.innerHTML =
+          '<p class="comments-empty">Could not load comments.</p>';
+      }
     }
+  }
+
+  async function loadComments(documentId) {
+    await refreshComments(documentId, { silent: false });
   }
 
   async function submitComment(event) {
@@ -328,16 +474,28 @@
       });
       if (!res.ok) return;
       commentInput.value = "";
-      if (commentsThread) {
+      if (commentsThread && data.comment) {
         const empty = commentsThread.querySelector(".comments-empty");
         if (empty) commentsThread.innerHTML = "";
-        commentsThread.insertAdjacentHTML("beforeend", renderComment(data.comment));
+        const already = data.comment.id
+          ? commentsThread.querySelector(
+              '.comment-card[data-comment-id="' + String(data.comment.id) + '"]'
+            )
+          : null;
+        if (!already) {
+          commentsThread.insertAdjacentHTML("beforeend", renderComment(data.comment));
+        }
         commentsThread.scrollTop = commentsThread.scrollHeight;
+      } else {
+        await refreshComments(currentPreview.id, { silent: true });
       }
       const n = commentsThread
         ? commentsThread.querySelectorAll(".comment-card").length
         : 0;
       updateCommentsCount(n);
+      if (isMobileCommentsLayout()) {
+        setComposeExpanded(false);
+      }
     } catch (_err) {
       // keep silent
     } finally {
@@ -346,7 +504,19 @@
   }
 
   function focusCommentComposer() {
-    setPreviewTab("comments");
+    const alreadyComments = panel && panel.classList.contains("comments-open");
+    const composerOpen =
+      commentForm && !commentForm.classList.contains("is-collapsed");
+
+    if (isMobileCommentsLayout() && alreadyComments && composerOpen) {
+      setComposeExpanded(false);
+      return;
+    }
+
+    if (!alreadyComments) {
+      setPreviewTab("comments");
+    }
+    setComposeExpanded(true);
     if (commentInput) {
       window.setTimeout(function () {
         commentInput.focus();
@@ -618,6 +788,7 @@
     setPreviewTab("preview");
     bodyEl.innerHTML = '<p class="muted">Loading preview…</p>';
     loadComments(id);
+    startCommentsPoll();
     // Track owned-document opens for Recent tab.
     fetch("/api/documents/" + id + "/open", {
       method: "POST",
@@ -978,6 +1149,15 @@
   if (folderBackdrop) folderBackdrop.addEventListener("click", closeFolderDialog);
   if (commentForm) commentForm.addEventListener("submit", submitComment);
   if (commentsAddBtn) commentsAddBtn.addEventListener("click", focusCommentComposer);
+  const commentComposeHide = document.getElementById("comment-compose-hide");
+  if (commentComposeHide) {
+    commentComposeHide.addEventListener("click", function () {
+      setComposeExpanded(false);
+    });
+  }
+
+  // Desktop keeps composer visible; mobile starts collapsed.
+  setComposeExpanded(!isMobileCommentsLayout());
 
   previewTabs.forEach(function (tab) {
     tab.addEventListener("click", function () {

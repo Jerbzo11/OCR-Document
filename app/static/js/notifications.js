@@ -11,7 +11,10 @@
 
   if (!btn || !dropdown || !list) return;
 
+  const POLL_MS = 4000;
   let open = false;
+  let pollTimer = null;
+  let lastUnread = null;
 
   function escapeHtml(value) {
     return String(value || "")
@@ -19,6 +22,28 @@
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  function renderAuthorAvatar(person, tone) {
+    const author = person || {};
+    if (author.avatar_path && author.id) {
+      return (
+        '<span class="avatar avatar-sm has-image">' +
+        '<img src="/api/users/' +
+        encodeURIComponent(author.id) +
+        "/avatar?v=" +
+        encodeURIComponent(author.avatar_path) +
+        '" alt="">' +
+        "</span>"
+      );
+    }
+    return (
+      '<div class="avatar avatar-sm avatar-tone-' +
+      (Number(tone || 0) % 4) +
+      '">' +
+      escapeHtml(author.initials || "?") +
+      "</div>"
+    );
   }
 
   function setDot(count) {
@@ -29,6 +54,7 @@
     }
     if (mobileDot) mobileDot.hidden = !show;
     if (mobileBtn) mobileBtn.classList.toggle("has-unread", show);
+    lastUnread = Number(count) || 0;
   }
 
   function renderEmpty(message) {
@@ -47,11 +73,7 @@
         const tone = Number(item.avatar_tone || 0) % 4;
         return (
           '<a class="notif-item" href="/shared" role="menuitem">' +
-          '<div class="avatar avatar-sm avatar-tone-' +
-          tone +
-          '">' +
-          escapeHtml(person.initials || "?") +
-          "</div>" +
+          renderAuthorAvatar(person, tone) +
           '<div class="notif-item-body">' +
           "<strong>" +
           escapeHtml(person.username || "Someone") +
@@ -83,7 +105,13 @@
   async function refreshDot() {
     try {
       const data = await fetchNotifications(true);
-      setDot(data.unread_count || 0);
+      const count = data.unread_count || 0;
+      setDot(count);
+
+      // If dropdown is open and new unread arrives, refresh the list too.
+      if (open && count > 0) {
+        renderNotifications(data.notifications || []);
+      }
     } catch (_err) {
       // keep silent
     }
@@ -136,6 +164,20 @@
     openDropdown(event.currentTarget);
   }
 
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = window.setInterval(function () {
+      if (document.hidden) return;
+      refreshDot();
+    }, POLL_MS);
+  }
+
+  function stopPolling() {
+    if (!pollTimer) return;
+    window.clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
   btn.addEventListener("click", onBellClick);
   if (mobileBtn) mobileBtn.addEventListener("click", onBellClick);
 
@@ -153,6 +195,19 @@
     }
   });
 
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      stopPolling();
+      return;
+    }
+    refreshDot();
+    startPolling();
+  });
+
+  window.addEventListener("focus", function () {
+    refreshDot();
+  });
+
   refreshDot();
-  window.setInterval(refreshDot, 30000);
+  startPolling();
 })();

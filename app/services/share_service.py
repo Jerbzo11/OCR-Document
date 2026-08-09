@@ -33,6 +33,7 @@ def user_public_dict(user: User) -> dict:
         "username": user.username,
         "email": user.email,
         "initials": user_initials(user),
+        "avatar_path": user.avatar_path,
     }
 
 
@@ -343,6 +344,7 @@ def build_shared_rows(shares: list[DocumentShare]) -> list[dict]:
                     "username": "Unknown",
                     "email": "",
                     "initials": "?",
+                    "avatar_path": None,
                 },
                 "message": share.message or "",
             }
@@ -496,6 +498,7 @@ def list_share_notifications(
                     "username": "Someone",
                     "email": "",
                     "initials": "?",
+                    "avatar_path": None,
                 },
                 "avatar_tone": avatar_tone,
             }

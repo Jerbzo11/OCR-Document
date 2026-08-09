@@ -29,7 +29,11 @@
 
         <div class="comments-thread" id="comments-thread"></div>
 
-        <form class="comment-compose-card" id="comment-form">
+        <form class="comment-compose-card is-collapsed" id="comment-form">
+          <div class="comment-compose-mobile-bar">
+            <strong>Write a comment</strong>
+            <button type="button" class="btn btn-ghost btn-small" id="comment-compose-hide">Hide</button>
+          </div>
           <textarea id="comment-input" rows="3" maxlength="4000" placeholder="Add a comment…" required></textarea>
           <div class="comment-compose-toolbar">
             <div class="compose-tools" aria-label="Formatting">

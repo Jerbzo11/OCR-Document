@@ -90,7 +90,27 @@
           </button>
         </div>
         {% if user is defined and user %}
-        <div class="avatar avatar-sm mobile-user-avatar" title="{{ user.username }}">{{ user.username[:2]|upper }}</div>
+        <div class="profile-menu profile-menu-mobile" data-profile-menu>
+          <button type="button" class="profile-menu-btn mobile-avatar-btn" aria-label="Account menu" aria-haspopup="true" aria-expanded="false">
+            <span class="avatar avatar-sm profile-avatar {% if user.avatar_path %}has-image{% endif %}">
+              {% if user.avatar_path %}
+              <img src="/api/users/{{ user.id }}/avatar?v={{ user.avatar_path }}" alt="">
+              {% else %}
+              {{ user.username[:2]|upper }}
+              {% endif %}
+            </span>
+          </button>
+          <div class="profile-dropdown" hidden role="menu" aria-label="Account">
+            <button type="button" class="profile-dropdown-item" data-profile-upload role="menuitem">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><rect x="4" y="16" width="16" height="4" rx="1"/></svg>
+              Upload profile picture
+            </button>
+            <a class="profile-dropdown-item" href="/logout" role="menuitem">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+              Logout
+            </a>
+          </div>
+        </div>
         {% endif %}
       </div>
     </header>
@@ -119,13 +139,30 @@
           </button>
         </div>
         {% if user is defined and user %}
-        <div class="user-chip">
-          <div class="avatar">{{ user.username[:2]|upper }}</div>
-          <div>
-            <strong>{{ user.username }}</strong>
-            <span>Free Plan</span>
+        <div class="profile-menu" data-profile-menu>
+          <button type="button" class="user-chip profile-menu-btn" aria-label="Account menu" aria-haspopup="true" aria-expanded="false">
+            <span class="avatar profile-avatar {% if user.avatar_path %}has-image{% endif %}">
+              {% if user.avatar_path %}
+              <img src="/api/users/{{ user.id }}/avatar?v={{ user.avatar_path }}" alt="">
+              {% else %}
+              {{ user.username[:2]|upper }}
+              {% endif %}
+            </span>
+            <div class="user-chip-meta">
+              <strong>{{ user.username }}</strong>
+              <span>Free Plan</span>
+            </div>
+          </button>
+          <div class="profile-dropdown" hidden role="menu" aria-label="Account">
+            <button type="button" class="profile-dropdown-item" data-profile-upload role="menuitem">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><rect x="4" y="16" width="16" height="4" rx="1"/></svg>
+              Upload profile picture
+            </button>
+            <a class="profile-dropdown-item" href="/logout" role="menuitem">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg>
+              Logout
+            </a>
           </div>
-          <a class="logout-link" href="/logout">Logout</a>
         </div>
         {% endif %}
       </div>
@@ -169,7 +206,11 @@
     </span>
   </nav>
 </div>
+{% if user is defined and user %}
+<input type="file" id="profile-avatar-input" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
+{% endif %}
 <script src="/static/js/search_suggest.js"></script>
-<script src="/static/js/notifications.js?v=notif2"></script>
+<script src="/static/js/notifications.js?v=notif3"></script>
 <script src="/static/js/mobile_nav.js?v=mobile1"></script>
+<script src="/static/js/profile_menu.js?v=profile2"></script>
 {% endblock %}

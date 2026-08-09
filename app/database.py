@@ -47,6 +47,10 @@ def _ensure_sqlite_columns() -> None:
                         "ADD COLUMN is_read BOOLEAN NOT NULL DEFAULT 0"
                     )
                 )
+        if "users" in tables:
+            user_cols = {col["name"] for col in inspector.get_columns("users")}
+            if "avatar_path" not in user_cols:
+                conn.execute(text("ALTER TABLE users ADD COLUMN avatar_path VARCHAR(500)"))
 
 def init_db() -> None:
     # Import models so metadata is registered before create_all.
