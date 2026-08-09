@@ -1,0 +1,118 @@
+<div class="preview-backdrop" id="preview-backdrop" hidden></div>
+<aside class="preview-panel" id="preview-panel" hidden aria-hidden="true">
+  <header class="preview-header">
+    <div class="preview-heading">
+      <h2 id="preview-title">Preview</h2>
+      <p class="muted" id="preview-meta"></p>
+    </div>
+    <button type="button" class="btn btn-ghost" id="preview-close" aria-label="Close preview">Close</button>
+  </header>
+
+  <nav class="preview-tabs" role="tablist" aria-label="Document panels">
+    <button type="button" class="preview-tab is-active" role="tab" aria-selected="true" data-preview-tab="preview" id="tab-preview">Preview</button>
+    <button type="button" class="preview-tab" role="tab" aria-selected="false" data-preview-tab="comments" id="tab-comments">Comments</button>
+  </nav>
+
+  <div class="preview-tab-panels">
+    <div class="preview-tab-panel is-active" id="panel-preview" role="tabpanel" data-panel="preview">
+      <div class="preview-body" id="preview-body"></div>
+    </div>
+
+    <div class="preview-tab-panel" id="panel-comments" role="tabpanel" data-panel="comments" hidden>
+      <section class="preview-comments" id="preview-comments">
+        <header class="comments-header">
+          <h3>Comments <span id="comments-count-wrap">(<span id="comments-count">0</span>)</span></h3>
+          <button type="button" class="btn btn-primary btn-small" id="comments-add-btn">
+            <span aria-hidden="true">+</span> Add Comment
+          </button>
+        </header>
+
+        <div class="comments-thread" id="comments-thread"></div>
+
+        <form class="comment-compose-card" id="comment-form">
+          <textarea id="comment-input" rows="3" maxlength="4000" placeholder="Add a comment…" required></textarea>
+          <div class="comment-compose-toolbar">
+            <div class="compose-tools" aria-label="Formatting">
+              <button type="button" class="compose-tool" data-wrap="**" title="Bold" aria-label="Bold"><strong>B</strong></button>
+              <button type="button" class="compose-tool" data-wrap="*" title="Italic" aria-label="Italic"><em>I</em></button>
+              <button type="button" class="compose-tool" data-prefix="- " title="List" aria-label="List">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+              </button>
+              <button type="button" class="compose-tool" data-prefix="> " title="Quote" aria-label="Quote">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V21z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3z"/></svg>
+              </button>
+            </div>
+            <button type="submit" class="btn btn-primary" id="comment-submit">Post Comment</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </div>
+
+  <footer class="preview-footer">
+    <div class="preview-footer-actions">
+      <a class="btn" id="preview-download" href="#">Download</a>
+      <button type="button" class="btn btn-primary" id="preview-scan" hidden>Scan</button>
+    </div>
+  </footer>
+</aside>
+
+<div class="confirm-backdrop" id="confirm-backdrop" hidden></div>
+<div class="confirm-dialog" id="confirm-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+  <h3 id="confirm-title">Delete document?</h3>
+  <p id="confirm-message">Are you sure you want to delete this document? This cannot be undone.</p>
+  <div class="confirm-actions">
+    <button type="button" class="btn btn-ghost" id="confirm-cancel">Cancel</button>
+    <button type="button" class="btn btn-danger" id="confirm-ok">Yes, delete</button>
+  </div>
+</div>
+
+<form id="delete-form" method="post" hidden></form>
+
+<div class="confirm-backdrop" id="folder-backdrop" hidden></div>
+<div class="confirm-dialog" id="folder-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="folder-title">
+  <h3 id="folder-title">Create folder</h3>
+  <p class="muted" id="folder-hint">Enter a name for the new folder.</p>
+  <form method="post" action="/api/folders" id="create-folder-form" class="folder-form">
+    {% if current_folder %}
+    <input type="hidden" name="parent_id" value="{{ current_folder.id }}">
+    {% endif %}
+    <label class="field">
+      <span>Folder name</span>
+      <input type="text" name="name" id="folder-name-input" maxlength="255" required placeholder="e.g. Contracts" autocomplete="off">
+    </label>
+    <div class="confirm-actions">
+      <button type="button" class="btn btn-ghost" id="folder-cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary">Create</button>
+    </div>
+  </form>
+</div>
+
+<div class="confirm-backdrop" id="share-backdrop" hidden></div>
+<div class="confirm-dialog share-dialog" id="share-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="share-title">
+  <h3 id="share-title">Share file</h3>
+  <p class="muted" id="share-file-name">Select people to send this file to.</p>
+  <div class="share-form">
+    <label class="field">
+      <span>To</span>
+      <div class="share-to-wrap">
+        <div class="share-chips" id="share-chips"></div>
+        <input type="text" id="share-user-input" placeholder="Search username or email…" autocomplete="off">
+        <div class="share-suggest-list" id="share-suggest-list" hidden></div>
+      </div>
+    </label>
+    <label class="field">
+      <span>Message</span>
+      <textarea id="share-message" rows="3" maxlength="2000" placeholder="Add a note (optional), like Gmail…"></textarea>
+    </label>
+    <div class="share-current" id="share-current" hidden>
+      <strong>Already shared with</strong>
+      <ul id="share-current-list"></ul>
+    </div>
+    <p class="alert alert-error" id="share-error" hidden></p>
+    <div class="confirm-actions">
+      <button type="button" class="btn btn-ghost" id="share-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="share-send">Send</button>
+    </div>
+  </div>
+</div>

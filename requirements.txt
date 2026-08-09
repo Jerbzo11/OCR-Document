@@ -1,0 +1,17 @@
+fastapi
+uvicorn[standard]
+jinja2
+python-multipart
+sqlalchemy
+passlib[bcrypt]
+bcrypt<4.1
+itsdangerous
+aiofiles
+pymupdf
+python-docx
+openpyxl
+python-pptx
+pillow
+paddleocr
+python-dotenv
+pydantic-settings

@@ -1,0 +1,28 @@
+{% extends "auth_base.html" %}
+{% block auth_content %}
+<h1>Create account</h1>
+<p class="subtitle">Start uploading and searching your documents.</p>
+{% if error %}
+<div class="alert alert-error">{{ error }}</div>
+{% endif %}
+<form method="post" action="/register" class="stack">
+  <label>
+    Email
+    <input type="email" name="email" required autocomplete="email">
+  </label>
+  <label>
+    Username
+    <input type="text" name="username" required minlength="3" maxlength="80" autocomplete="username">
+  </label>
+  <label>
+    Password
+    <input type="password" name="password" required minlength="8" autocomplete="new-password">
+  </label>
+  <label>
+    Confirm password
+    <input type="password" name="password_confirm" required minlength="8" autocomplete="new-password">
+  </label>
+  <button type="submit" class="btn btn-primary">Register</button>
+</form>
+<p class="muted auth-switch">Already registered? <a href="/login">Login</a></p>
+{% endblock %}

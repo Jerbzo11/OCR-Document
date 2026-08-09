@@ -1,0 +1,6 @@
+{% extends "auth_base.html" %}
+{% block auth_content %}
+<h1>Error {{ status_code }}</h1>
+<p class="subtitle">{{ detail or "Something went wrong." }}</p>
+<p class="auth-switch"><a href="/">Go home</a></p>
+{% endblock %}

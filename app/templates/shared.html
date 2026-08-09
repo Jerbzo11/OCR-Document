@@ -1,0 +1,174 @@
+{% extends "app_shell.html" %}
+{% block content %}
+<section class="page-title-row">
+  <div>
+    <h1 class="with-icon">
+      <span class="title-star" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      </span>
+      Shared with me
+    </h1>
+    <p class="subtitle">Files other people shared with your account.</p>
+  </div>
+</section>
+
+<section class="stats-grid">
+  <article class="stat-card">
+    <div class="stat-icon purple">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Shared Files</span>
+      <strong class="stat-value">{{ shared_stats.total_shared }}</strong>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon blue">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">People</span>
+      <strong class="stat-value">{{ shared_stats.people_count }}</strong>
+      <span class="stat-hint">Who shared with you</span>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon green">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Shared Size</span>
+      <strong class="stat-value">{{ shared_stats.storage_label }}</strong>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon amber">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h7"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">File Types</span>
+      <strong class="stat-value">{{ shared_stats.file_types }}</strong>
+      <span class="stat-hint">Different types</span>
+    </div>
+  </article>
+</section>
+
+<section class="shared-layout">
+  <section class="table-card shared-files-card">
+    <div class="table-toolbar">
+      <form class="table-search" method="get" action="/shared" data-suggest="1" data-suggest-scope="shared">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="search" name="q" value="{{ q or '' }}" placeholder="Search shared files..." autocomplete="off">
+      </form>
+      <div class="toolbar-filters">
+        <span class="fake-select">All Types</span>
+        <span class="fake-select">Newest First</span>
+      </div>
+    </div>
+
+    {% if rows %}
+    <div class="table-wrap">
+      <table class="doc-table" id="doc-table" data-page-mode="shared">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Shared by</th>
+            <th>Shared</th>
+            <th>Size</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          <tr data-doc-id="{{ row.id }}" data-status="{{ row.status }}">
+            <td>
+              <button
+                type="button"
+                class="doc-name-btn name-cell"
+                data-preview-id="{{ row.id }}"
+                data-preview-name="{{ row.name }}"
+                data-preview-kind="{{ row.kind }}"
+                data-preview-size="{{ row.size_label }}"
+              >
+                <span class="file-icon file-{{ row.kind }}" aria-hidden="true">
+                  {% if row.kind == 'image' %}
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+                  {% elif row.kind == 'pdf' %}
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+                  {% else %}
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/></svg>
+                  {% endif %}
+                </span>
+                <span class="name-text">
+                  <strong>{{ row.name }}</strong>
+                  <small>{{ row.kind_label }}{% if row.message %} · “{{ row.message[:60] }}{% if row.message|length > 60 %}…{% endif %}”{% endif %}</small>
+                </span>
+              </button>
+            </td>
+            <td>
+              <div class="shared-by-cell">
+                <div class="avatar avatar-sm" title="{{ row.shared_by.email }}">{{ row.shared_by.initials }}</div>
+                <div>
+                  <strong>{{ row.shared_by.username }}</strong>
+                  <small>{{ row.shared_by.email }}</small>
+                </div>
+              </div>
+            </td>
+            <td>{{ row.shared_label }}</td>
+            <td>{{ row.size_label }}</td>
+            <td>
+              <div class="row-actions">
+                <a class="icon-btn" href="/documents/{{ row.id }}/download" title="Download" aria-label="Download">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+                </a>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="table-footer">
+      <span>Showing 1 to {{ rows|length }} of {{ rows|length }} results</span>
+    </div>
+    {% else %}
+    <div class="empty-state">
+      {% if q %}
+      <p>No shared files match “{{ q }}”.</p>
+      {% else %}
+      <p>Nothing shared with you yet. When another account shares a file with you, it will appear here with their profile.</p>
+      {% endif %}
+    </div>
+    {% endif %}
+  </section>
+
+  <aside class="people-shared-card">
+    <header>
+      <h2>People who shared with you</h2>
+      <p class="muted">Accounts that sent you files</p>
+    </header>
+    {% if people %}
+    <ul class="people-shared-list">
+      {% for person in people %}
+      <li>
+        <div class="avatar" title="{{ person.email }}">{{ person.initials }}</div>
+        <div class="people-shared-meta">
+          <strong>{{ person.username }}</strong>
+          <span>{{ person.email }}</span>
+          <small>{{ person.share_count }} file{{ 's' if person.share_count != 1 else '' }} · last {{ person.last_shared_label }}</small>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="empty-state people-empty">
+      <p>No sharers yet.</p>
+    </div>
+    {% endif %}
+  </aside>
+</section>
+
+{% include "partials/doc_modals.html" %}
+<script src="/static/js/dashboard.js?v=comments4"></script>
+<script src="/static/js/share.js?v=share2"></script>
+{% endblock %}

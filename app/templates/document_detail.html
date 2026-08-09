@@ -1,0 +1,67 @@
+{% extends "app_shell.html" %}
+{% block content %}
+<section class="page-title-row">
+  <div>
+    <h1>{{ document.original_filename }}</h1>
+    <p class="subtitle">
+      {{ (document.file_size / 1024) | round(1) }} KB
+      · uploaded {{ document.created_at.strftime('%b %d, %Y %I:%M %p') if document.created_at else '—' }}
+    </p>
+  </div>
+  <div class="actions">
+    <a class="btn" href="/documents/{{ document.id }}/download">Download</a>
+    <form method="post" action="/documents/{{ document.id }}/delete" onsubmit="return confirm('Delete this document?');">
+      <button type="submit" class="btn btn-danger">Delete</button>
+    </form>
+  </div>
+</section>
+
+{% if document.status == 'pending' or document.status == 'processing' %}
+<div class="alert alert-info" id="detail-indexing">
+  <p>OCR is reading this document in the background for search.</p>
+  <div class="index-progress detail-progress">
+    <div class="index-progress-bar"></div>
+    <span class="index-progress-label">Reading…</span>
+  </div>
+</div>
+<script>
+(function () {
+  const alertBox = document.getElementById("detail-indexing");
+  if (!alertBox) return;
+  const docId = {{ document.id }};
+  async function poll() {
+    try {
+      const res = await fetch("/api/documents/status", {
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const item = (data.documents || []).find((d) => d.id === docId);
+      if (!item) return;
+      if (item.status === "ready") {
+        alertBox.className = "alert alert-success";
+        alertBox.innerHTML = "Ready for search. Use the search box to find words inside this document.";
+        return;
+      }
+      if (item.status === "failed") {
+        alertBox.className = "alert alert-error";
+        alertBox.textContent = "Indexing failed.";
+        return;
+      }
+    } catch (_e) {}
+    window.setTimeout(poll, 2000);
+  }
+  window.setTimeout(poll, 2000);
+})();
+</script>
+{% elif document.status == 'ready' %}
+<div class="alert alert-success">Ready for search.</div>
+{% elif document.status == 'failed' %}
+<div class="alert alert-error">
+  Indexing failed{% if document.error_message %}: {{ document.error_message }}{% endif %}
+</div>
+{% endif %}
+
+<p><a href="/dashboard">← Back to documents</a></p>
+{% endblock %}

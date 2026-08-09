@@ -1,0 +1,208 @@
+{% extends "app_shell.html" %}
+{% from "macros.html" import star_icon %}
+{% block content %}
+<section class="page-title-row">
+  <div>
+    <h1 class="with-icon">
+      <span class="title-star" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      </span>
+      Recent
+    </h1>
+    <p class="subtitle">Files you've recently opened — including shared files you viewed.</p>
+  </div>
+</section>
+
+<section class="stats-grid">
+  <article class="stat-card">
+    <div class="stat-icon purple">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Files opened</span>
+      <strong class="stat-value">{{ recent_stats.files_opened }}</strong>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon green">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Today</span>
+      <strong class="stat-value">{{ recent_stats.today }}</strong>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon blue">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 2v4M16 2v4"/><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M3 10h18"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">This week</span>
+      <strong class="stat-value">{{ recent_stats.this_week }}</strong>
+      <span class="stat-hint">{{ recent_stats.shared_viewed }} shared viewed</span>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon amber">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" stroke="currentColor" stroke-width="2"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.8 6.4 20.2l1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Favorites</span>
+      <strong class="stat-value">{{ recent_stats.favorites }}</strong>
+    </div>
+  </article>
+</section>
+
+<section class="table-card">
+  <div class="table-toolbar">
+    <form class="table-search" method="get" action="/recent" data-suggest="1" data-suggest-scope="recent">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="search" name="q" value="{{ q or '' }}" placeholder="Search recent files..." autocomplete="off">
+    </form>
+    <div class="toolbar-filters">
+      <span class="fake-select">All Types</span>
+      <span class="fake-select">All Time</span>
+    </div>
+  </div>
+
+  {% if rows %}
+  <div class="table-wrap">
+    <table class="doc-table" id="doc-table" data-page-mode="recent">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Opened by</th>
+          <th>Last opened</th>
+          <th>Location</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr data-doc-id="{{ row.id }}" data-status="{{ row.status }}" data-favorite="{{ '1' if row.is_favorite else '0' }}">
+          <td>
+            <div class="name-with-star">
+              {% if row.show_favorite %}
+              <button
+                type="button"
+                class="icon-btn star-btn {% if row.is_favorite %}is-favorite{% endif %}"
+                title="{{ 'Remove from favorites' if row.is_favorite else 'Add to favorites' }}"
+                aria-label="{{ 'Remove from favorites' if row.is_favorite else 'Add to favorites' }}"
+                data-favorite-id="{{ row.id }}"
+              >
+                {{ star_icon(row.is_favorite) }}
+              </button>
+              {% else %}
+              <span class="icon-btn star-btn is-disabled" title="Favorite available on your own files" aria-hidden="true">
+                {{ star_icon(false) }}
+              </span>
+              {% endif %}
+              <button
+                type="button"
+                class="doc-name-btn name-cell"
+                data-preview-id="{{ row.id }}"
+                data-preview-name="{{ row.name }}"
+                data-preview-kind="{{ row.kind }}"
+                data-preview-size="{{ row.size_label }}"
+              >
+                <span class="file-icon file-{{ row.kind }}" aria-hidden="true">
+                  {% if row.kind == 'image' %}
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+                  {% elif row.kind == 'pdf' %}
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+                  {% elif row.kind == 'xlsx' %}
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v16H4z"/><path d="M4 10h16M4 16h16M10 4v16"/></svg>
+                  {% elif row.kind == 'pptx' %}
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8M12 18v2"/><path d="m10 9 5 3-5 3V9z"/></svg>
+                  {% else %}
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/></svg>
+                  {% endif %}
+                </span>
+                <span class="name-text">
+                  <strong>{{ row.name }}</strong>
+                  <small>{{ row.kind_label }}{% if row.source == 'shared' %} · Shared{% endif %}</small>
+                </span>
+              </button>
+            </div>
+          </td>
+          <td><span class="type-badge type-{{ row.ext }}">{{ row.type_badge }}</span></td>
+          <td>
+            <div class="shared-by-cell">
+              <div class="avatar avatar-sm">{{ row.opened_by.initials }}</div>
+              <div>
+                <strong>{{ row.opened_by.username }}</strong>
+                <small>{{ row.opened_by.email }}</small>
+              </div>
+            </div>
+          </td>
+          <td>
+            <div class="uploaded-cell">
+              <strong>{{ row.opened_relative }}</strong>
+              <small>{{ row.opened_label }}</small>
+            </div>
+          </td>
+          <td>
+            <div class="location-cell">
+              <span class="file-icon file-folder location-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+              </span>
+              <a href="{{ row.location_href }}">{{ row.location }}</a>
+            </div>
+          </td>
+          <td>
+            <div class="row-actions">
+              <a class="icon-btn" href="/documents/{{ row.id }}/download" title="Download" aria-label="Download">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+              </a>
+              <button
+                type="button"
+                class="icon-btn share-doc-btn"
+                title="{{ 'Share' if row.can_share else 'Only the owner can share this file' }}"
+                aria-label="Share"
+                data-share-id="{{ row.id }}"
+                data-share-name="{{ row.name }}"
+                {% if row.can_share %}
+                onclick="return window.DocShare ? window.DocShare.openFromButton(event, this) : false;"
+                {% else %}
+                disabled
+                {% endif %}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>
+              </button>
+              <button
+                type="button"
+                class="icon-btn delete-doc-btn"
+                title="{{ 'Delete' if row.can_delete else 'Only the owner can delete this file' }}"
+                aria-label="Delete"
+                data-delete-id="{{ row.id }}"
+                data-delete-name="{{ row.name }}"
+                {% if not row.can_delete %}disabled{% endif %}
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+              </button>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="table-footer">
+    <span>Showing 1 to {{ rows|length }} of {{ rows|length }} results</span>
+  </div>
+  {% else %}
+  <div class="empty-state">
+    {% if q %}
+    <p>No recent files match “{{ q }}”.</p>
+    {% else %}
+    <p>No recently opened files yet. Open a file from <a href="/dashboard">My Documents</a> or <a href="/shared">Shared with me</a>.</p>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+
+{% include "partials/doc_modals.html" %}
+<script src="/static/js/dashboard.js?v=recent2"></script>
+<script src="/static/js/share.js?v=share2"></script>
+{% endblock %}

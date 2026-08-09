@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import Depends, HTTPException, Request, status
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.database import get_db
+from app.models.user import User
+
+DbSession = Annotated[Session, Depends(get_db)]
+
+
+def get_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(settings.secret_key, salt="session")
+
+
+def create_session_token(user_id: int) -> str:
+    return get_serializer().dumps({"user_id": user_id})
+
+
+def decode_session_token(token: str) -> int | None:
+    try:
+        data = get_serializer().loads(token, max_age=settings.session_max_age)
+    except (BadSignature, SignatureExpired):
+        return None
+    user_id = data.get("user_id")
+    return int(user_id) if user_id is not None else None
+
+
+def get_optional_user(request: Request, db: DbSession) -> User | None:
+    token = request.cookies.get(settings.session_cookie_name)
+    if not token:
+        return None
+    user_id = decode_session_token(token)
+    if user_id is None:
+        return None
+    return db.get(User, user_id)
+
+
+def get_current_user(
+    user: Annotated[User | None, Depends(get_optional_user)],
+) -> User:
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_303_SEE_OTHER,
+            headers={"Location": "/login"},
+        )
+    return user
+
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
+OptionalUser = Annotated[User | None, Depends(get_optional_user)]

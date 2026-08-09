@@ -1,0 +1,1016 @@
+(function () {
+  const table = document.getElementById("doc-table");
+  const panel = document.getElementById("preview-panel");
+  const backdrop = document.getElementById("preview-backdrop");
+  const titleEl = document.getElementById("preview-title");
+  const metaEl = document.getElementById("preview-meta");
+  const bodyEl = document.getElementById("preview-body");
+  const downloadEl = document.getElementById("preview-download");
+  const closeBtn = document.getElementById("preview-close");
+
+  const confirmBackdrop = document.getElementById("confirm-backdrop");
+  const confirmDialog = document.getElementById("confirm-dialog");
+  const confirmTitle = document.getElementById("confirm-title");
+  const confirmMessage = document.getElementById("confirm-message");
+  const confirmCancel = document.getElementById("confirm-cancel");
+  const confirmOk = document.getElementById("confirm-ok");
+  const deleteForm = document.getElementById("delete-form");
+
+  const createFolderBtn = document.getElementById("create-folder-btn");
+  const folderBackdrop = document.getElementById("folder-backdrop");
+  const folderDialog = document.getElementById("folder-dialog");
+  const folderCancel = document.getElementById("folder-cancel");
+  const folderNameInput = document.getElementById("folder-name-input");
+
+  const shareBackdrop = document.getElementById("share-backdrop");
+  const shareDialog = document.getElementById("share-dialog");
+  const shareCancel = document.getElementById("share-cancel");
+  const shareSend = document.getElementById("share-send");
+  const shareFileName = document.getElementById("share-file-name");
+  const shareUserInput = document.getElementById("share-user-input");
+  const shareSuggestList = document.getElementById("share-suggest-list");
+  const shareChips = document.getElementById("share-chips");
+  const shareMessage = document.getElementById("share-message");
+  const shareError = document.getElementById("share-error");
+  const shareCurrent = document.getElementById("share-current");
+  const shareCurrentList = document.getElementById("share-current-list");
+
+  const previewComments = document.getElementById("preview-comments");
+  const commentsThread = document.getElementById("comments-thread");
+  const commentsCount = document.getElementById("comments-count");
+  const commentForm = document.getElementById("comment-form");
+  const commentInput = document.getElementById("comment-input");
+  const commentsAddBtn = document.getElementById("comments-add-btn");
+  const panelPreview = document.getElementById("panel-preview");
+  const panelComments = document.getElementById("panel-comments");
+  const previewTabs = document.querySelectorAll(".preview-tab");
+
+  const POLL_MS = 2000;
+  let pendingDeleteId = null;
+  let pendingDeleteKind = "document";
+  let shareDocumentId = null;
+  let selectedRecipients = [];
+  let suggestTimer = null;
+
+  function activeRows() {
+    if (!table) return [];
+    return Array.from(
+      table.querySelectorAll('tr[data-status="pending"], tr[data-status="processing"]')
+    );
+  }
+
+  function renderProgressCell(row, status) {
+    const cell = row.querySelector(".progress-cell");
+    if (!cell) return;
+
+    if (status === "pending" || status === "processing") {
+      cell.innerHTML =
+        '<div class="index-progress" title="OCR reading in background">' +
+        '<div class="index-progress-bar"></div>' +
+        '<span class="index-progress-label">Reading…</span>' +
+        "</div>";
+      return;
+    }
+
+    if (status === "failed") {
+      const id = row.getAttribute("data-doc-id");
+      cell.innerHTML =
+        '<div class="failed-actions">' +
+        '<span class="badge badge-failed">failed</span>' +
+        '<form method="post" action="/documents/' +
+        id +
+        '/retry">' +
+        '<button type="submit" class="btn btn-ghost btn-small">Retry</button>' +
+        "</form></div>";
+      return;
+    }
+
+    cell.innerHTML = '<span class="ready-dot" title="Ready for search"></span>';
+  }
+
+  async function pollStatuses() {
+    const rows = activeRows();
+    if (!rows.length) return;
+
+    try {
+      const response = await fetch("/api/documents/status", {
+        headers: { Accept: "application/json" },
+        credentials: "same-origin",
+      });
+      if (!response.ok) return;
+
+      const payload = await response.json();
+      const byId = {};
+      for (const item of payload.documents || []) {
+        byId[String(item.id)] = item.status;
+      }
+
+      for (const row of rows) {
+        const id = row.getAttribute("data-doc-id");
+        const next = byId[id];
+        if (!next || next === row.getAttribute("data-status")) continue;
+        row.setAttribute("data-status", next);
+        renderProgressCell(row, next);
+      }
+    } catch (_err) {
+      // Keep silent; next poll will retry.
+    }
+
+    if (activeRows().length) {
+      window.setTimeout(pollStatuses, POLL_MS);
+    }
+  }
+
+  const scanBtn = document.getElementById("preview-scan");
+  let currentPreview = { id: null, name: null, kind: null };
+
+  function closePreview() {
+    if (!panel || !backdrop) return;
+    panel.hidden = true;
+    backdrop.hidden = true;
+    panel.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("preview-open");
+    if (bodyEl) bodyEl.innerHTML = "";
+    if (scanBtn) {
+      scanBtn.hidden = true;
+      scanBtn.disabled = false;
+      scanBtn.textContent = "Scan";
+    }
+    if (commentsThread) commentsThread.innerHTML = "";
+    if (commentInput) commentInput.value = "";
+    if (commentsCount) commentsCount.textContent = "0";
+    setPreviewTab("preview");
+    currentPreview = { id: null, name: null, kind: null, sizeLabel: "" };
+  }
+
+  function setPreviewTab(tabName) {
+    previewTabs.forEach(function (tab) {
+      const active = tab.getAttribute("data-preview-tab") === tabName;
+      tab.classList.toggle("is-active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    if (panelPreview) {
+      panelPreview.classList.toggle("is-active", tabName === "preview");
+      panelPreview.hidden = tabName !== "preview";
+    }
+    if (panelComments) {
+      panelComments.classList.toggle("is-active", tabName === "comments");
+      panelComments.hidden = tabName !== "comments";
+    }
+  }
+
+  function kindDisplayLabel(kind) {
+    const map = {
+      image: "Image",
+      pdf: "PDF Document",
+      docx: "Word Document",
+      xlsx: "XLSX Spreadsheet",
+      pptx: "Presentation",
+    };
+    return map[kind] || ((kind || "file").toUpperCase() + " file");
+  }
+
+  function closeConfirm() {
+    pendingDeleteId = null;
+    pendingDeleteKind = "document";
+    if (confirmBackdrop) confirmBackdrop.hidden = true;
+    if (confirmDialog) confirmDialog.hidden = true;
+  }
+
+  function openConfirm(id, name, kind) {
+    pendingDeleteId = id;
+    pendingDeleteKind = kind || "document";
+    if (confirmTitle) {
+      confirmTitle.textContent =
+        pendingDeleteKind === "folder" ? "Delete folder?" : "Delete document?";
+    }
+    if (confirmMessage) {
+      if (pendingDeleteKind === "folder") {
+        confirmMessage.textContent =
+          'Are you sure you want to delete folder "' +
+          (name || "this folder") +
+          '" and everything inside it? This cannot be undone.';
+      } else {
+        confirmMessage.textContent =
+          'Are you sure you want to delete "' +
+          (name || "this document") +
+          '"? This cannot be undone.';
+      }
+    }
+    if (confirmBackdrop) confirmBackdrop.hidden = false;
+    if (confirmDialog) confirmDialog.hidden = false;
+  }
+
+  function confirmDelete() {
+    if (!pendingDeleteId || !deleteForm) return;
+    if (pendingDeleteKind === "folder") {
+      deleteForm.action = "/folders/" + pendingDeleteId + "/delete";
+    } else {
+      deleteForm.action = "/documents/" + pendingDeleteId + "/delete";
+    }
+    deleteForm.method = "post";
+    // Keep user on Recent after deleting from that page.
+    let nextInput = deleteForm.querySelector('input[name="next"]');
+    if (!nextInput) {
+      nextInput = document.createElement("input");
+      nextInput.type = "hidden";
+      nextInput.name = "next";
+      deleteForm.appendChild(nextInput);
+    }
+    const pageMode = table ? table.getAttribute("data-page-mode") : "";
+    nextInput.value = pageMode === "recent" ? "/recent" : "/dashboard";
+    deleteForm.submit();
+  }
+
+  function openFolderDialog() {
+    if (folderBackdrop) folderBackdrop.hidden = false;
+    if (folderDialog) folderDialog.hidden = false;
+    if (folderNameInput) {
+      folderNameInput.value = "";
+      window.setTimeout(function () {
+        folderNameInput.focus();
+      }, 0);
+    }
+  }
+
+  function closeFolderDialog() {
+    if (folderBackdrop) folderBackdrop.hidden = true;
+    if (folderDialog) folderDialog.hidden = true;
+  }
+
+  function renderComment(comment) {
+    const author = comment.author || {};
+    return (
+      '<article class="comment-card' +
+      (comment.is_mine ? " is-mine" : "") +
+      '">' +
+      '<div class="avatar avatar-sm">' +
+      escapeHtml(author.initials || "?") +
+      "</div>" +
+      '<div class="comment-card-main">' +
+      '<div class="comment-card-top">' +
+      "<strong>" +
+      escapeHtml(author.username || "User") +
+      "</strong>" +
+      (comment.is_owner ? '<span class="owner-badge">Owner</span>' : "") +
+      "</div>" +
+      '<p class="comment-card-body">' +
+      escapeHtml(comment.body || "") +
+      "</p>" +
+      '<span class="comment-card-time">' +
+      escapeHtml(comment.created_label || "") +
+      "</span>" +
+      "</div>" +
+      '<button type="button" class="comment-menu" aria-label="Comment options" tabindex="-1" disabled>' +
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>' +
+      "</button>" +
+      "</article>"
+    );
+  }
+
+  function updateCommentsCount(n) {
+    if (commentsCount) commentsCount.textContent = String(n);
+    const tabComments = document.getElementById("tab-comments");
+    if (tabComments) {
+      tabComments.textContent = n > 0 ? "Comments (" + n + ")" : "Comments";
+    }
+  }
+
+  async function loadComments(documentId) {
+    if (!commentsThread) return;
+    commentsThread.innerHTML = '<p class="comments-empty">Loading comments…</p>';
+    try {
+      const res = await fetch("/api/documents/" + documentId + "/comments", {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        commentsThread.innerHTML =
+          '<p class="comments-empty">Comments unavailable for this file.</p>';
+        updateCommentsCount(0);
+        return;
+      }
+      const data = await res.json();
+      const comments = data.comments || [];
+      updateCommentsCount(comments.length);
+      if (!comments.length) {
+        commentsThread.innerHTML =
+          '<p class="comments-empty">No comments yet. Start the conversation.</p>';
+        return;
+      }
+      commentsThread.innerHTML = comments.map(renderComment).join("");
+      commentsThread.scrollTop = commentsThread.scrollHeight;
+    } catch (_err) {
+      commentsThread.innerHTML =
+        '<p class="comments-empty">Could not load comments.</p>';
+    }
+  }
+
+  async function submitComment(event) {
+    event.preventDefault();
+    if (!currentPreview.id || !commentInput) return;
+    const body = commentInput.value.trim();
+    if (!body) return;
+    const submitBtn = document.getElementById("comment-submit");
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const res = await fetch("/api/documents/" + currentPreview.id + "/comments", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ body: body }),
+      });
+      const data = await res.json().catch(function () {
+        return {};
+      });
+      if (!res.ok) return;
+      commentInput.value = "";
+      if (commentsThread) {
+        const empty = commentsThread.querySelector(".comments-empty");
+        if (empty) commentsThread.innerHTML = "";
+        commentsThread.insertAdjacentHTML("beforeend", renderComment(data.comment));
+        commentsThread.scrollTop = commentsThread.scrollHeight;
+      }
+      const n = commentsThread
+        ? commentsThread.querySelectorAll(".comment-card").length
+        : 0;
+      updateCommentsCount(n);
+    } catch (_err) {
+      // keep silent
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  }
+
+  function focusCommentComposer() {
+    setPreviewTab("comments");
+    if (commentInput) {
+      window.setTimeout(function () {
+        commentInput.focus();
+      }, 0);
+    }
+  }
+
+  function applyComposeFormat(btn) {
+    if (!commentInput) return;
+    const wrap = btn.getAttribute("data-wrap");
+    const prefix = btn.getAttribute("data-prefix");
+    const start = commentInput.selectionStart || 0;
+    const end = commentInput.selectionEnd || 0;
+    const value = commentInput.value;
+    const selected = value.slice(start, end);
+
+    let next = value;
+    let caret = end;
+    if (wrap) {
+      const inserted = wrap + (selected || "text") + wrap;
+      next = value.slice(0, start) + inserted + value.slice(end);
+      caret = start + inserted.length;
+    } else if (prefix) {
+      const lineStart = value.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+      next = value.slice(0, lineStart) + prefix + value.slice(lineStart);
+      caret = end + prefix.length;
+    }
+    commentInput.value = next;
+    commentInput.focus();
+    commentInput.setSelectionRange(caret, caret);
+  }
+
+  function hideShareSuggest() {
+    if (!shareSuggestList) return;
+    shareSuggestList.hidden = true;
+    shareSuggestList.innerHTML = "";
+  }
+
+  function renderShareChips() {
+    if (!shareChips) return;
+    shareChips.innerHTML = selectedRecipients
+      .map(function (user) {
+        return (
+          '<span class="share-chip" data-user-id="' +
+          user.id +
+          '">' +
+          '<span class="avatar avatar-xs">' +
+          escapeHtml(user.initials || "?") +
+          "</span>" +
+          escapeHtml(user.username) +
+          '<button type="button" class="share-chip-remove" data-remove-user="' +
+          user.id +
+          '" aria-label="Remove">×</button></span>'
+        );
+      })
+      .join("");
+  }
+
+  function addRecipient(user) {
+    if (!user || !user.id) return;
+    if (selectedRecipients.some(function (u) {
+      return u.id === user.id;
+    })) {
+      return;
+    }
+    selectedRecipients.push(user);
+    renderShareChips();
+    if (shareUserInput) shareUserInput.value = "";
+    hideShareSuggest();
+  }
+
+  function removeRecipient(userId) {
+    selectedRecipients = selectedRecipients.filter(function (u) {
+      return String(u.id) !== String(userId);
+    });
+    renderShareChips();
+  }
+
+  async function loadExistingShares(documentId) {
+    if (!shareCurrent || !shareCurrentList) return;
+    shareCurrent.hidden = true;
+    shareCurrentList.innerHTML = "";
+    try {
+      const res = await fetch("/api/documents/" + documentId + "/shares", {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const shares = data.shares || [];
+      if (!shares.length) return;
+      shareCurrent.hidden = false;
+      shareCurrentList.innerHTML = shares
+        .map(function (share) {
+          const r = share.recipient || {};
+          return (
+            "<li>" +
+            '<span class="avatar avatar-xs">' +
+            escapeHtml(r.initials || "?") +
+            "</span>" +
+            "<div><strong>" +
+            escapeHtml(r.username || "") +
+            "</strong><small>" +
+            escapeHtml(r.email || "") +
+            '</small></div><button type="button" class="btn btn-ghost btn-small revoke-share-btn" data-revoke-share="' +
+            share.id +
+            '">Remove</button></li>'
+          );
+        })
+        .join("");
+    } catch (_err) {
+      // ignore
+    }
+  }
+
+  function openShareDialog(id, name) {
+    shareDocumentId = id;
+    selectedRecipients = [];
+    renderShareChips();
+    if (shareFileName) {
+      shareFileName.textContent =
+        'Send "' + (name || "this file") + '" to people with accounts.';
+    }
+    if (shareMessage) shareMessage.value = "";
+    if (shareError) {
+      shareError.hidden = true;
+      shareError.textContent = "";
+    }
+    if (shareUserInput) shareUserInput.value = "";
+    hideShareSuggest();
+    loadExistingShares(id);
+    if (shareBackdrop) shareBackdrop.hidden = false;
+    if (shareDialog) shareDialog.hidden = false;
+    if (shareUserInput) {
+      window.setTimeout(function () {
+        shareUserInput.focus();
+      }, 0);
+    }
+  }
+
+  function closeShareDialog() {
+    shareDocumentId = null;
+    selectedRecipients = [];
+    if (shareBackdrop) shareBackdrop.hidden = true;
+    if (shareDialog) shareDialog.hidden = true;
+    hideShareSuggest();
+  }
+
+  async function searchUsers(query) {
+    if (!shareSuggestList) return;
+    const q = (query || "").trim();
+    if (q.length < 1) {
+      hideShareSuggest();
+      return;
+    }
+    try {
+      const res = await fetch("/api/users/suggest?q=" + encodeURIComponent(q), {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        hideShareSuggest();
+        return;
+      }
+      const data = await res.json();
+      const users = (data.users || []).filter(function (u) {
+        return !selectedRecipients.some(function (s) {
+          return s.id === u.id;
+        });
+      });
+      if (!users.length) {
+        shareSuggestList.hidden = false;
+        shareSuggestList.innerHTML =
+          '<div class="share-suggest-empty">No matching accounts</div>';
+        return;
+      }
+      shareSuggestList.hidden = false;
+      shareSuggestList.innerHTML = users
+        .map(function (u, index) {
+          return (
+            '<button type="button" class="share-suggest-item" data-index="' +
+            index +
+            '" data-user-id="' +
+            u.id +
+            '">' +
+            '<span class="avatar avatar-sm">' +
+            escapeHtml(u.initials || "?") +
+            "</span>" +
+            "<span><strong>" +
+            escapeHtml(u.username) +
+            "</strong><small>" +
+            escapeHtml(u.email) +
+            "</small></span></button>"
+          );
+        })
+        .join("");
+      shareSuggestList._users = users;
+    } catch (_err) {
+      hideShareSuggest();
+    }
+  }
+
+  async function sendShare() {
+    if (!shareDocumentId) return;
+    if (!selectedRecipients.length) {
+      if (shareError) {
+        shareError.hidden = false;
+        shareError.textContent = "Add at least one person from the account search.";
+      }
+      return;
+    }
+    if (shareSend) shareSend.disabled = true;
+    if (shareError) shareError.hidden = true;
+    try {
+      const res = await fetch("/api/documents/" + shareDocumentId + "/share", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          user_ids: selectedRecipients.map(function (u) {
+            return u.id;
+          }),
+          message: shareMessage ? shareMessage.value : "",
+        }),
+      });
+      const data = await res.json().catch(function () {
+        return {};
+      });
+      if (!res.ok) {
+        if (shareError) {
+          shareError.hidden = false;
+          shareError.textContent = data.detail || "Could not share file.";
+        }
+        return;
+      }
+      closeShareDialog();
+    } catch (_err) {
+      if (shareError) {
+        shareError.hidden = false;
+        shareError.textContent = "Could not share file.";
+      }
+    } finally {
+      if (shareSend) shareSend.disabled = false;
+    }
+  }
+
+  async function openPreview(id, name, kind, sizeLabel) {
+    if (!panel || !backdrop || !bodyEl) return;
+
+    currentPreview = {
+      id: id,
+      name: name,
+      kind: kind,
+      sizeLabel: sizeLabel || "",
+    };
+    titleEl.textContent = name || "Preview";
+    metaEl.textContent =
+      kindDisplayLabel(kind) +
+      (sizeLabel ? " · " + sizeLabel : "");
+    downloadEl.href = "/documents/" + id + "/download";
+    if (scanBtn) {
+      scanBtn.hidden = false;
+      scanBtn.disabled = false;
+      scanBtn.textContent = "Scan";
+    }
+    setPreviewTab("preview");
+    bodyEl.innerHTML = '<p class="muted">Loading preview…</p>';
+    loadComments(id);
+    // Track owned-document opens for Recent tab.
+    fetch("/api/documents/" + id + "/open", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    }).catch(function () {});
+
+    panel.hidden = false;
+    backdrop.hidden = false;
+    panel.setAttribute("aria-hidden", "false");
+    document.body.classList.add("preview-open");
+
+    if (kind === "image") {
+      bodyEl.innerHTML =
+        '<div class="preview-media" id="scan-stage">' +
+        '<div class="scan-image-wrap">' +
+        '<img id="scan-base-image" src="/documents/' +
+        id +
+        '/view" alt="' +
+        (name || "Image").replace(/"/g, "&quot;") +
+        '">' +
+        '<div class="scan-overlay" id="scan-overlay"></div>' +
+        "</div></div>" +
+        '<div class="scan-results" id="scan-results" hidden></div>';
+      return;
+    }
+
+    if (kind === "pdf") {
+      bodyEl.innerHTML =
+        '<iframe class="preview-frame" id="pdf-frame" src="/documents/' +
+        id +
+        '/view" title="PDF preview"></iframe>' +
+        '<div class="scan-results" id="scan-results" hidden></div>';
+      return;
+    }
+
+    if (kind === "docx" || kind === "xlsx" || kind === "pptx") {
+      try {
+        const res = await fetch("/documents/" + id + "/preview-html", {
+          credentials: "same-origin",
+        });
+        const html = await res.text();
+        if (!res.ok) {
+          bodyEl.innerHTML = "<p class='alert alert-error'>Could not preview this file.</p>";
+          return;
+        }
+        bodyEl.innerHTML =
+          '<div class="preview-docx" id="office-preview">' +
+          html +
+          "</div>" +
+          '<div class="scan-results" id="scan-results" hidden></div>';
+      } catch (_e) {
+        bodyEl.innerHTML = "<p class='alert alert-error'>Could not preview this file.</p>";
+      }
+      return;
+    }
+
+    if (scanBtn) scanBtn.hidden = true;
+    bodyEl.innerHTML =
+      "<p class='muted'>No in-app preview for this file type. Use Download.</p>";
+  }
+
+  function escapeHtml(value) {
+    return String(value || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function renderFindingsList(findings, summary) {
+    const box = document.getElementById("scan-results");
+    if (!box) return;
+    if (!findings.length) {
+      box.hidden = false;
+      box.innerHTML =
+        '<div class="alert alert-success">Scan complete. No signature/expiration risks found by the rule checker.</div>';
+      return;
+    }
+
+    const items = findings
+      .map(function (f) {
+        return (
+          '<li class="scan-finding severity-' +
+          escapeHtml(f.severity) +
+          '">' +
+          "<strong>" +
+          escapeHtml(f.type.replace(/_/g, " ")) +
+          "</strong>" +
+          "<span>" +
+          escapeHtml(f.message) +
+          "</span>" +
+          (f.page ? "<small>Page " + f.page + "</small>" : "") +
+          "</li>"
+        );
+      })
+      .join("");
+
+    box.hidden = false;
+    box.innerHTML =
+      '<div class="scan-results-header">' +
+      "<strong>Scan results</strong>" +
+      "<span>" +
+      summary.total +
+      " finding(s) · " +
+      summary.high +
+      " high</span>" +
+      "</div>" +
+      '<ul class="scan-finding-list">' +
+      items +
+      "</ul>";
+  }
+
+  async function runScan() {
+    if (!currentPreview.id || !scanBtn) return;
+    scanBtn.disabled = true;
+    scanBtn.textContent = "Scanning…";
+
+    try {
+      const res = await fetch("/documents/" + currentPreview.id + "/scan", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      const data = await res.json().catch(function () {
+        return {};
+      });
+      if (!res.ok) {
+        const err = data.detail || "Scan failed.";
+        const box = document.getElementById("scan-results");
+        if (box) {
+          box.hidden = false;
+          box.innerHTML = '<div class="alert alert-error">' + escapeHtml(err) + "</div>";
+        }
+        return;
+      }
+
+      const findings = data.findings || [];
+      const summary = data.summary || { total: 0, high: 0, medium: 0, low: 0 };
+
+      if (data.overlay_mode === "image" || data.overlay_mode === "pdf") {
+        // Replace preview with scan-aligned page image(s) + red boxes.
+        const pages = data.pages && data.pages.length ? data.pages : [{ page: 1, width: 1, height: 1 }];
+        const htmlPages = pages
+          .map(function (pageMeta) {
+            const page = pageMeta.page || 1;
+            const pageFindings = findings.filter(function (f) {
+              return Number(f.page || 1) === Number(page);
+            });
+            return (
+              '<div class="scan-page-block" data-page="' +
+              page +
+              '">' +
+              "<h4>Page " +
+              page +
+              "</h4>" +
+              '<div class="scan-image-wrap">' +
+              '<img class="scan-base-image" src="/documents/' +
+              currentPreview.id +
+              "/scan-page/" +
+              page +
+              "?t=" +
+              Date.now() +
+              '" alt="Scan page ' +
+              page +
+              '" data-width="' +
+              (pageMeta.width || 1) +
+              '" data-height="' +
+              (pageMeta.height || 1) +
+              '" data-findings="' +
+              encodeURIComponent(JSON.stringify(pageFindings)) +
+              '">' +
+              '<div class="scan-overlay"></div>' +
+              "</div></div>"
+            );
+          })
+          .join("");
+
+        bodyEl.innerHTML =
+          '<div class="preview-media" id="scan-stage">' +
+          htmlPages +
+          "</div>" +
+          '<div class="scan-results" id="scan-results" hidden></div>';
+
+        bodyEl.querySelectorAll(".scan-base-image").forEach(function (img) {
+          const wrap = img.parentElement;
+          const overlay = wrap.querySelector(".scan-overlay");
+          const width = Number(img.getAttribute("data-width") || 1);
+          const height = Number(img.getAttribute("data-height") || 1);
+          let pageFindings = [];
+          try {
+            pageFindings = JSON.parse(decodeURIComponent(img.getAttribute("data-findings") || "%5B%5D"));
+          } catch (_e) {}
+
+          function paint() {
+            const rect = img.getBoundingClientRect();
+            const scaleX = rect.width / width;
+            const scaleY = rect.height / height;
+            overlay.innerHTML = "";
+            overlay.style.width = rect.width + "px";
+            overlay.style.height = rect.height + "px";
+            pageFindings.forEach(function (f) {
+              if (!f.bbox || f.bbox.length < 4) return;
+              const [x0, y0, x1, y1] = f.bbox;
+              const box = document.createElement("div");
+              box.className = "scan-box severity-" + (f.severity || "medium");
+              box.style.left = x0 * scaleX + "px";
+              box.style.top = y0 * scaleY + "px";
+              box.style.width = Math.max(8, (x1 - x0) * scaleX) + "px";
+              box.style.height = Math.max(8, (y1 - y0) * scaleY) + "px";
+              box.title = f.message || f.type;
+              const label = document.createElement("span");
+              label.className = "scan-box-label";
+              label.textContent = (f.type || "issue").replace(/_/g, " ");
+              box.appendChild(label);
+              overlay.appendChild(box);
+            });
+          }
+
+          if (img.complete) paint();
+          else img.onload = paint;
+        });
+      } else if (data.overlay_mode === "text") {
+        // Highlight matching lines inside office HTML preview.
+        const preview = document.getElementById("office-preview");
+        if (preview) {
+          const texts = findings.map(function (f) {
+            return (f.text || "").trim();
+          }).filter(Boolean);
+          preview.querySelectorAll("p, h3").forEach(function (el) {
+            const content = (el.textContent || "").trim();
+            const hit = texts.some(function (t) {
+              return t && content.indexOf(t) !== -1;
+            });
+            if (hit) el.classList.add("scan-text-hit");
+          });
+        }
+      }
+
+      renderFindingsList(findings, summary);
+    } catch (_err) {
+      const box = document.getElementById("scan-results");
+      if (box) {
+        box.hidden = false;
+        box.innerHTML = '<div class="alert alert-error">Scan failed. Please try again.</div>';
+      }
+    } finally {
+      scanBtn.disabled = false;
+      scanBtn.textContent = "Scan again";
+    }
+  }
+
+  function starSvg(filled) {
+    return (
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="' +
+      (filled ? "currentColor" : "none") +
+      '" stroke="currentColor" stroke-width="2"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.8 6.4 20.2l1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg>'
+    );
+  }
+
+  function setStarButton(btn, isFavorite) {
+    btn.classList.toggle("is-favorite", isFavorite);
+    btn.innerHTML = starSvg(isFavorite);
+    btn.title = isFavorite ? "Remove from favorites" : "Add to favorites";
+    btn.setAttribute("aria-label", btn.title);
+    const row = btn.closest("tr");
+    if (row) row.setAttribute("data-favorite", isFavorite ? "1" : "0");
+  }
+
+  async function toggleFavorite(btn) {
+    const id = btn.getAttribute("data-favorite-id");
+    if (!id) return;
+    btn.disabled = true;
+    try {
+      const res = await fetch("/documents/" + id + "/favorite", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const isFavorite = !!data.is_favorite;
+      setStarButton(btn, isFavorite);
+
+      // On Favorites page, remove the row when unstarred.
+      const pageMode = table ? table.getAttribute("data-page-mode") : "";
+      if (pageMode === "favorites" && !isFavorite) {
+        const row = btn.closest("tr");
+        if (row) row.remove();
+        if (table && !table.querySelector("tbody tr")) {
+          window.location.reload();
+        }
+      }
+    } catch (_err) {
+      // Keep silent; user can retry.
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  if (table) {
+    table.addEventListener("click", function (event) {
+      const starBtn = event.target.closest(".star-btn");
+      if (starBtn) {
+        event.preventDefault();
+        toggleFavorite(starBtn);
+        return;
+      }
+
+      const shareBtn = event.target.closest(".share-doc-btn");
+      if (shareBtn) {
+        // Handled by share.js (capture + DocShare).
+        return;
+      }
+
+      const deleteBtn = event.target.closest(".delete-doc-btn");
+      if (deleteBtn) {
+        event.preventDefault();
+        openConfirm(
+          deleteBtn.getAttribute("data-delete-id"),
+          deleteBtn.getAttribute("data-delete-name"),
+          "document"
+        );
+        return;
+      }
+
+      const deleteFolderBtn = event.target.closest(".delete-folder-btn");
+      if (deleteFolderBtn) {
+        event.preventDefault();
+        openConfirm(
+          deleteFolderBtn.getAttribute("data-delete-folder-id"),
+          deleteFolderBtn.getAttribute("data-delete-folder-name"),
+          "folder"
+        );
+        return;
+      }
+
+      const btn = event.target.closest("[data-preview-id]");
+      if (!btn) return;
+      event.preventDefault();
+      openPreview(
+        btn.getAttribute("data-preview-id"),
+        btn.getAttribute("data-preview-name"),
+        btn.getAttribute("data-preview-kind"),
+        btn.getAttribute("data-preview-size") || ""
+      );
+    });
+  }
+
+  if (closeBtn) closeBtn.addEventListener("click", closePreview);
+  if (backdrop) backdrop.addEventListener("click", closePreview);
+  if (confirmCancel) confirmCancel.addEventListener("click", closeConfirm);
+  if (confirmBackdrop) confirmBackdrop.addEventListener("click", closeConfirm);
+  if (confirmOk) confirmOk.addEventListener("click", confirmDelete);
+  if (scanBtn) scanBtn.addEventListener("click", runScan);
+  if (createFolderBtn) createFolderBtn.addEventListener("click", openFolderDialog);
+  if (folderCancel) folderCancel.addEventListener("click", closeFolderDialog);
+  if (folderBackdrop) folderBackdrop.addEventListener("click", closeFolderDialog);
+  if (commentForm) commentForm.addEventListener("submit", submitComment);
+  if (commentsAddBtn) commentsAddBtn.addEventListener("click", focusCommentComposer);
+
+  previewTabs.forEach(function (tab) {
+    tab.addEventListener("click", function () {
+      setPreviewTab(tab.getAttribute("data-preview-tab"));
+      if (tab.getAttribute("data-preview-tab") === "comments" && commentInput) {
+        // keep composer ready without stealing focus every switch
+      }
+    });
+  });
+
+  document.querySelectorAll(".compose-tool").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      applyComposeFormat(btn);
+    });
+  });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Escape") return;
+    if (folderDialog && !folderDialog.hidden) {
+      closeFolderDialog();
+      return;
+    }
+    if (confirmDialog && !confirmDialog.hidden) {
+      closeConfirm();
+      return;
+    }
+    if (shareDialog && !shareDialog.hidden) {
+      return;
+    }
+    closePreview();
+  });
+
+  if (activeRows().length) {
+    window.setTimeout(pollStatuses, POLL_MS);
+  }
+})();

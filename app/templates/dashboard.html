@@ -1,0 +1,149 @@
+{% extends "app_shell.html" %}
+{% from "macros.html" import documents_table %}
+{% block content %}
+<section class="page-title-row">
+  <div>
+    {% if user is defined and user and not current_folder %}
+    <p class="welcome-line">Welcome back, {{ user.username }}</p>
+    {% endif %}
+    <h1>{{ current_folder.name if current_folder else 'Your documents' }}</h1>
+    <p class="subtitle">
+      {% if current_folder %}
+      Upload or create sub-folders inside this folder.
+      {% else %}
+      Upload, organize, and manage your files in one place.
+      {% endif %}
+    </p>
+    {% if breadcrumbs and breadcrumbs|length > 1 %}
+    <nav class="folder-breadcrumb" aria-label="Folder path">
+      {% for crumb in breadcrumbs %}
+        {% if not loop.last %}
+          {% if crumb.id %}
+          <a href="/dashboard?folder={{ crumb.id }}">{{ crumb.name }}</a>
+          {% else %}
+          <a href="/dashboard">{{ crumb.name }}</a>
+          {% endif %}
+          <span class="crumb-sep" aria-hidden="true">/</span>
+        {% else %}
+          <span class="crumb-current">{{ crumb.name }}</span>
+        {% endif %}
+      {% endfor %}
+    </nav>
+    {% endif %}
+  </div>
+  <div class="title-actions">
+    <button type="button" class="btn btn-secondary" id="create-folder-btn" title="Create Folder">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6M9 14h6"/></svg>
+      <span class="btn-label">Create Folder</span>
+    </button>
+    <a class="btn btn-primary btn-upload" href="/upload{% if current_folder %}?folder={{ current_folder.id }}{% endif %}" title="Upload">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M20 16.5V19a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5"/></svg>
+      <span class="btn-label">Upload</span>
+    </a>
+  </div>
+</section>
+
+{% if uploaded %}
+<div class="alert alert-success" id="upload-alert">
+  {% if uploaded_count > 1 %}
+  {{ uploaded_count }} files uploaded. OCR indexing is running in the background.
+  {% else %}
+  File uploaded. OCR indexing is running in the background.
+  {% endif %}
+</div>
+{% endif %}
+{% if upload_warnings %}
+<div class="alert alert-error">{{ upload_warnings }}</div>
+{% endif %}
+{% if folder_created %}
+<div class="alert alert-success">Folder created.</div>
+{% endif %}
+{% if folder_error %}
+<div class="alert alert-error">{{ folder_error }}</div>
+{% endif %}
+
+<section class="stats-grid">
+  <article class="stat-card">
+    <div class="stat-icon purple">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Total Files</span>
+      <strong class="stat-value">{{ stats.total_files }}</strong>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon blue">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Storage Used</span>
+      <strong class="stat-value">{{ stats.storage_used_label }}</strong>
+      <span class="stat-hint">{{ stats.storage_percent }}% of {{ stats.storage_quota_label }}</span>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon green">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M20 16.5V19a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.5"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Recent Uploads</span>
+      <strong class="stat-value">{{ stats.recent_uploads }}</strong>
+      <span class="stat-hint">In the last 7 days</span>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon amber">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16"/><path d="M4 12h10"/><path d="M4 17h7"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">File Types</span>
+      <strong class="stat-value">{{ stats.file_types }}</strong>
+      <span class="stat-hint">Different types</span>
+    </div>
+  </article>
+</section>
+
+<section class="table-card">
+  <div class="table-toolbar">
+    <form class="table-search" method="get" action="/dashboard" data-suggest="1" data-suggest-scope="all">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="search" name="q" value="{{ q or '' }}" placeholder="Search by filename or text..." autocomplete="off">
+      {% if current_folder %}
+      <input type="hidden" name="folder" value="{{ current_folder.id }}">
+      {% endif %}
+    </form>
+    <div class="toolbar-filters">
+      <span class="fake-select">All Types</span>
+      <span class="fake-select">Newest First</span>
+      <button type="button" class="icon-btn toolbar-filter-btn" title="Filters" aria-label="Filters" disabled>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16l-6 7.5V19l-4 2v-8.5L4 5z"/></svg>
+      </button>
+      <div class="view-toggle" aria-hidden="true">
+        <span class="is-active">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </span>
+        <span>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  {{ documents_table(
+      rows,
+      empty_query_message=('No documents match “' ~ q ~ '”.') if q else None,
+      empty_default_html=(
+        '<p>This folder is empty. <a href="/upload?folder=' ~ current_folder.id ~ '">Upload a file</a> or create a sub-folder.</p>'
+        if current_folder else
+        '<p>No documents yet. <a href="/upload">Upload your first file</a> or create a folder.</p>'
+      ),
+      page_mode='documents',
+      current_folder_id=(current_folder.id if current_folder else None)
+  ) }}
+</section>
+
+{% include "partials/doc_modals.html" %}
+<script src="/static/js/dashboard.js?v=comments4"></script>
+<script src="/static/js/share.js?v=share2"></script>
+{% endblock %}
