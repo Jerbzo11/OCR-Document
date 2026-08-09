@@ -3,15 +3,14 @@ __pycache__/
 *$py.class
 *.so
 .Python
+
+# Always ignore local virtualenvs (OS/machine-specific; recreate with pip)
 .venv/
 venv/
 env/
-.env
-*.db
-*.sqlite3
-uploads/
+
+# Keep demo data in this private repo; still ignore caches/tooling
 smoke_fixtures/
-docmanager.db
 *.egg-info/
 dist/
 build/
