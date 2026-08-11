@@ -35,11 +35,11 @@ async def lifespan(_: FastAPI):
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
     init_db()
 
-    # Preload mobile OCR models so the first image upload is much faster.
+    # Preload + warm OCR so first image Scan is much faster.
     try:
-        from app.services.ocr_service import get_ocr
+        from app.services.ocr_service import warm_ocr
 
-        get_ocr()
+        warm_ocr()
     except Exception:
         # App can still start; OCR will retry on first extraction.
         pass

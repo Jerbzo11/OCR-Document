@@ -74,61 +74,48 @@ DOCUMENT_FIELD_RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("signed_by", _rx(r"\bsigned\s+by\b"), "medium"),
 ]
 
-# Suspicious / potentially malicious markers (case-insensitive).
+# Suspicious / potentially malicious / scam markers (case-insensitive).
 MALICIOUS_RULES: list[tuple[str, re.Pattern[str], str]] = [
-    ("malicious_url", _rx(r"https?:"), "high"),
-    ("malicious_url", _rx(r"\bftp:"), "high"),
-    ("malicious_url", _rx(r"\bfile:"), "high"),
+    # URLs / remote payloads
+    ("malicious_url", _rx(r"https?://\d{1,3}(?:\.\d{1,3}){3}"), "high"),  # raw IP URL
+    ("suspicious_short_url", _rx(r"https?://(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly|is\.gd|cutt\.ly)/"), "high"),
+    ("malicious_url", _rx(r"\bftp://"), "high"),
+    ("malicious_url", _rx(r"\bfile://"), "high"),
+    ("suspicious_url", _rx(r"https?://"), "medium"),
     # Dangerous file extensions / payloads
-    ("malicious_payload", _rx(r"\.exe\b"), "high"),
-    ("malicious_payload", _rx(r"\.bat\b"), "high"),
-    ("malicious_payload", _rx(r"\.cmd\b"), "high"),
-    ("malicious_payload", _rx(r"\.ps1\b"), "high"),
-    ("malicious_payload", _rx(r"\.vbs\b"), "high"),
-    ("malicious_payload", _rx(r"\.scr\b"), "high"),
-    ("malicious_payload", _rx(r"\.msi\b"), "high"),
-    ("malicious_payload", _rx(r"\.dll\b"), "high"),
-    ("malicious_payload", _rx(r"\.jar\b"), "high"),
+    ("malicious_payload", _rx(r"\.(?:exe|bat|cmd|ps1|vbs|scr|msi|dll|jar|apk|hta|wsf)\b"), "high"),
     # Download / remote execution tooling
-    ("malicious_tool", _rx(r"\bwget\b"), "high"),
-    ("malicious_tool", _rx(r"\bcurl\b"), "high"),
-    ("malicious_tool", _rx(r"\bpowershell\b"), "high"),
-    ("malicious_tool", _rx(r"\binvoke-webrequest\b"), "high"),
-    ("malicious_tool", _rx(r"\binvoke-expression\b"), "high"),
-    ("malicious_tool", _rx(r"\bcertutil\b"), "high"),
-    ("malicious_tool", _rx(r"\bbitsadmin\b"), "high"),
-    ("malicious_tool", _rx(r"\bcmd\.exe\b"), "high"),
-    ("malicious_tool", _rx(r"\bbash\b"), "medium"),
-    ("malicious_tool", _rx(r"/bin/sh\b"), "high"),
+    ("malicious_tool", _rx(r"\b(?:wget|curl|powershell|invoke-webrequest|invoke-expression|certutil|bitsadmin|cmd\.exe)\b"), "high"),
+    ("malicious_tool", _rx(r"/bin/sh\b|\bbash\s+-c\b"), "high"),
     # Script / XSS style markers
-    ("malicious_script", _rx(r"\bjavascript\b"), "high"),
-    ("malicious_script", _rx(r"<\s*script\b"), "high"),
-    ("malicious_script", _rx(r"<\s*/\s*script\s*>"), "high"),
-    ("malicious_script", _rx(r"<\s*iframe\b"), "high"),
-    ("malicious_script", _rx(r"<\s*img\b"), "high"),
-    ("malicious_script", _rx(r"\bonerror\s*="), "high"),
-    ("malicious_script", _rx(r"\beval\s*\("), "high"),
-    ("malicious_script", _rx(r"\bdocument\.cookie\b"), "high"),
-    ("malicious_script", _rx(r"\bbase64\b"), "medium"),
-    # SQL injection fragments
-    ("malicious_sql", _rx(r"\bSELECT\b"), "high"),
-    ("malicious_sql", _rx(r"\bINSERT\b"), "high"),
-    ("malicious_sql", _rx(r"\bDROP\b"), "high"),
-    ("malicious_sql", _rx(r"\bUNION\b"), "high"),
-    # Embedded form / phishing-ish HTML attributes
-    ("suspicious_form", _rx(r"\brequired\b"), "medium"),
-    ("suspicious_form", _rx(r"\boptional\b"), "medium"),
-    ("suspicious_form", _rx(r"\breadonly\b"), "medium"),
-    ("suspicious_form", _rx(r"\bdisabled\b"), "medium"),
-    ("suspicious_form", _rx(r"\bplaceholder\b"), "medium"),
-    ("suspicious_form", _rx(r"\bmaxlength\b"), "medium"),
-    ("suspicious_form", _rx(r"\bminlength\b"), "medium"),
+    ("malicious_script", _rx(r"<\s*(?:script|iframe)\b"), "high"),
+    ("malicious_script", _rx(r"\bon(?:error|load|click)\s*="), "high"),
+    ("malicious_script", _rx(r"\beval\s*\(|\bdocument\.cookie\b|\bjavascript:"), "high"),
+    ("malicious_script", _rx(r"\bbase64[,\s_-]?decode\b|\batob\s*\("), "high"),
+    # SQL injection-ish (needs SQL keywords combo context handled later for mild ones)
+    ("malicious_sql", _rx(r"\b(?:union\s+select|drop\s+table|insert\s+into|or\s+1\s*=\s*1)\b"), "high"),
     # Office macro / social-engineering cues
-    ("suspicious_macro", _rx(r"\benable\s+content\b"), "high"),
-    ("suspicious_macro", _rx(r"\benable\s+macros?\b"), "high"),
-    ("suspicious_macro", _rx(r"\bautoopen\b"), "high"),
-    ("suspicious_macro", _rx(r"\bmacro[s]?\b"), "medium"),
+    ("suspicious_macro", _rx(r"\benable\s+(?:content|macros?)\b"), "high"),
+    ("suspicious_macro", _rx(r"\bauto[_-]?open\b|\bdocument_open\b"), "high"),
+    ("suspicious_macro", _rx(r"\bmacros?\b"), "medium"),
+    # Phishing / scam urgency
+    ("scam_urgency", _rx(r"\b(?:act\s+now|urgent(?:ly)?|immediate(?:ly)?|within\s+\d+\s+hours?|account\s+suspend(?:ed|sion)|final\s+notice|limited\s+time)\b"), "high"),
+    ("scam_credential", _rx(r"\b(?:verify\s+(?:your\s+)?(?:account|identity|password)|confirm\s+your\s+(?:password|otp|pin)|update\s+your\s+(?:login|billing))\b"), "high"),
+    ("scam_credential", _rx(r"\b(?:one[-\s]?time\s+password|\botp\b|\bcvv\b|\bcvc\b|\bssn\b|social\s+security)\b"), "high"),
+    ("scam_payment", _rx(r"\b(?:wire\s+transfer|gift\s*cards?|western\s+union|moneygram|crypto(?:currency)?\s+wallet|bitcoin\s+address|send\s+payment\s+now)\b"), "high"),
+    ("scam_payment", _rx(r"\b(?:pay\s+now|payment\s+required|overdue\s+invoice|settle\s+immediately)\b"), "medium"),
+    ("scam_prize", _rx(r"\b(?:you\s+have\s+won|lottery|jackpot|claim\s+your\s+prize|congratulations[!. ]{0,3}winner)\b"), "high"),
+    ("scam_impersonation", _rx(r"\b(?:ceo\s+request|boss\s+asked|do\s+not\s+tell\s+anyone|keep\s+this\s+confidential|ignore\s+previous\s+instructions)\b"), "high"),
+    ("scam_impersonation", _rx(r"\b(?:bank\s+security\s+team|it\s+support\s+desk|microsoft\s+support|apple\s+support|bnb\s+support)\b"), "medium"),
+    ("scam_remote_access", _rx(r"\b(?:anydesk|teamviewer|remote\s+access|install\s+this\s+app|share\s+your\s+screen)\b"), "high"),
+    ("scam_threat", _rx(r"\b(?:legal\s+action|arrest\s+warrant|lawsuit|frozen\s+account|blacklist(?:ed)?)\b"), "medium"),
+    ("suspicious_qr", _rx(r"\b(?:scan\s+(?:this\s+)?qr|qr\s*code\s+to\s+(?:pay|login|verify))\b"), "medium"),
 ]
+
+# Blank / fill-in signature line patterns
+BLANK_SIGNATURE_LINE = _rx(
+    r"^(?:x{3,}|_{3,}|\.{3,}|-{3,}|—{2,}|–{2,}|\(\s*sign(?:ature)?\s*here\s*\)|\[\s*sign(?:ature)?\s*\])$"
+)
 
 # Labels that commonly need a handwritten/digital signature nearby.
 SIGNATURE_GAP_LABELS = [
@@ -251,8 +238,8 @@ def _findings_from_text(
         return findings
 
     for finding_type, matched, severity in _rule_hits_for_text(cleaned):
-        if finding_type.startswith("malicious") or finding_type.startswith("suspicious_"):
-            message = f'Suspicious/malicious marker detected: "{matched}" in "{cleaned[:100]}"'
+        if finding_type.startswith("malicious") or finding_type.startswith("suspicious_") or finding_type.startswith("scam_"):
+            message = f'Suspicious/scam marker detected: "{matched}" in "{cleaned[:100]}"'
         else:
             message = f'Document field detected ({finding_type.replace("_", " ")}): "{matched}"'
 
@@ -301,6 +288,65 @@ def _is_signature_label(text: str) -> bool:
     return any(pattern.search(text) for pattern in SIGNATURE_GAP_LABELS)
 
 
+def _is_signature_label_only(text: str) -> bool:
+    """True when the line/cell is basically just a signature label (blank sign area)."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    if BLANK_SIGNATURE_LINE.match(cleaned):
+        return True
+    if not _is_signature_label(cleaned):
+        return False
+    compact = re.sub(r"[\s:_./\\\-]+", "", cleaned.lower())
+    label_tokens = {
+        "signature",
+        "esignature",
+        "digitalsignature",
+        "electronicsignature",
+        "authorizedsignature",
+        "authorizedsignatory",
+        "signhere",
+        "sig",
+        "sign",
+        "parentalsignature",
+        "parentsignature",
+        "guardiansignature",
+        "witnesssignature",
+        "applicantsignature",
+        "employeesignature",
+        "studentsignature",
+        "notarysignature",
+        "signedby",
+        "datesigned",
+    }
+    if compact in label_tokens:
+        return True
+    # e.g. "Signature:" or "Signature ______"
+    if re.fullmatch(
+        r"(?:signature|sign\s*here|e-?signature|digital\s+signature|signed\s+by)"
+        r"[\s:_./\\\-]*[x_.\-—–]{0,40}",
+        cleaned,
+        flags=re.I,
+    ):
+        return True
+    return False
+
+
+def _looks_like_filled_signature(text: str) -> bool:
+    """Heuristic: nearby text that may represent a signed name (not blank)."""
+    t = (text or "").strip()
+    if not t or _is_signature_label(t) or BLANK_SIGNATURE_LINE.match(t):
+        return False
+    if re.search(r"https?://|@|\d{5,}", t):
+        return False
+    # 2+ word proper-ish name, or long single token names
+    if re.fullmatch(r"[A-Za-z][A-Za-z.'\-]{1,30}(?:\s+[A-Za-z][A-Za-z.'\-]{1,30}){1,3}", t):
+        return True
+    if re.fullmatch(r"[A-Za-z][A-Za-z.'\-]{5,40}", t):
+        return True
+    return False
+
+
 def _analyze_ocr_blocks(blocks: list[dict], page: int = 1) -> list[Finding]:
     findings: list[Finding] = []
     signature_labels: list[dict] = []
@@ -311,6 +357,17 @@ def _analyze_ocr_blocks(blocks: list[dict], page: int = 1) -> list[Finding]:
         if not text:
             continue
         findings.extend(_findings_from_text(text, page=page, bbox=bbox))
+        if BLANK_SIGNATURE_LINE.match(text):
+            findings.append(
+                Finding(
+                    type="blank_signature_line",
+                    message=f'Blank signature line detected: "{text[:80]}"',
+                    severity="high",
+                    page=page,
+                    bbox=bbox,
+                    text=text,
+                )
+            )
         if _is_signature_label(text):
             signature_labels.append(block)
 
@@ -340,27 +397,65 @@ def _analyze_ocr_blocks(blocks: list[dict], page: int = 1) -> list[Finding]:
 
     for label in signature_labels:
         lb = label.get("bbox")
+        label_text = (label.get("text") or "").strip()
         if not lb:
+            # Text-only OCR block still report missing if label-only
+            if _is_signature_label_only(label_text):
+                findings.append(
+                    Finding(
+                        type="missing_signature",
+                        message=f'Possible blank/unsigned signature for "{label_text[:80]}"',
+                        severity="high",
+                        page=page,
+                        text=label_text,
+                    )
+                )
             continue
-        nearby_content = 0
+
+        nearby_signed = False
+        nearby_any = 0
         for block in blocks:
             if block is label:
                 continue
             bb = block.get("bbox")
             if not bb:
                 continue
-            if bb[1] >= lb[1] - 10 and _iou_or_near(lb, bb, margin=55):
-                nearby_content += 1
-        if nearby_content == 0:
-            gap_box = [lb[0], lb[3] + 4, lb[2] + 120, lb[3] + 70]
+            # Look below / beside the signature label for ink/name content
+            below_or_near = bb[1] >= lb[1] - 12 and _iou_or_near(lb, bb, margin=70)
+            if not below_or_near:
+                continue
+            nearby_any += 1
+            other_text = (block.get("text") or "").strip()
+            if _looks_like_filled_signature(other_text):
+                nearby_signed = True
+                break
+            # Non-label non-blank content near label may be a wet-ink OCR of signature
+            if other_text and not _is_signature_label(other_text) and not BLANK_SIGNATURE_LINE.match(other_text):
+                if len(other_text) >= 3:
+                    nearby_signed = True
+                    break
+
+        if not nearby_signed:
+            gap_box = [lb[0], lb[3] + 4, max(lb[2] + 140, lb[0] + 160), lb[3] + 78]
             findings.append(
                 Finding(
                     type="missing_signature",
-                    message=f'Possible missing signature near "{label.get("text")}"',
+                    message=f'Possible blank/missing signature near "{label_text[:80]}"',
                     severity="high",
                     page=page,
                     bbox=gap_box,
-                    text=label.get("text"),
+                    text=label_text,
+                )
+            )
+        elif nearby_any == 0 and _is_signature_label_only(label_text):
+            findings.append(
+                Finding(
+                    type="missing_signature",
+                    message=f'Possible unsigned signature field: "{label_text[:80]}"',
+                    severity="high",
+                    page=page,
+                    bbox=[lb[0], lb[3] + 4, lb[2] + 120, lb[3] + 70],
+                    text=label_text,
                 )
             )
 
@@ -370,44 +465,210 @@ def _analyze_ocr_blocks(blocks: list[dict], page: int = 1) -> list[Finding]:
 def _analyze_plain_text(text: str) -> list[Finding]:
     """Text-only scan for office documents (no visual bounding boxes)."""
     findings: list[Finding] = []
-    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    # Also split pipe-joined spreadsheet rows into cell tokens
+    raw_lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    tokens: list[str] = []
+    for line in raw_lines:
+        if " | " in line:
+            tokens.extend([part.strip() for part in line.split(" | ") if part.strip()])
+        else:
+            tokens.append(line)
 
-    for line in lines:
-        line_findings = _findings_from_text(line, page=1, bbox=None)
-        findings.extend(line_findings)
-
-        if _is_signature_label(line):
-            compact = re.sub(r"[\s:_-]+", "", line.lower())
-            label_only = compact in {
-                "signature",
-                "esignature",
-                "digitalsignature",
-                "electronicsignature",
-                "authorizedsignature",
-                "authorizedsignatory",
-                "signhere",
-                "sig",
-                "parentalsignature",
-                "parentsignature",
-                "guardiansignature",
-                "witnesssignature",
-                "applicantsignature",
-                "employeesignature",
-                "studentsignature",
-                "notarysignature",
-            } or set(line.strip()) <= {"_", "-", " ", "."}
-            if label_only:
-                findings.append(
-                    Finding(
-                        type="missing_signature",
-                        message=f'Possible missing signature for label: "{line[:80]}"',
-                        severity="high",
-                        page=1,
-                        text=line,
-                    )
+    for token in tokens:
+        findings.extend(_findings_from_text(token, page=1, bbox=None))
+        if BLANK_SIGNATURE_LINE.match(token) or _is_signature_label_only(token):
+            findings.append(
+                Finding(
+                    type="missing_signature",
+                    message=f'Possible blank/unsigned signature field: "{token[:80]}"',
+                    severity="high",
+                    page=1,
+                    text=token,
                 )
+            )
+
+    # Whole-document scam combo heuristics
+    blob = "\n".join(raw_lines)
+    findings.extend(_document_level_scam_heuristics(blob))
+    return findings
+
+
+def _analyze_xlsx_cells(path: Path) -> list[Finding]:
+    """
+    Cell-aware Excel scan: detect signature labels with empty neighbors
+    (blank signature area) and scam text in individual cells.
+    """
+    from openpyxl import load_workbook
+
+    findings: list[Finding] = []
+    wb = load_workbook(filename=str(path), data_only=True, read_only=True)
+    try:
+        for sheet in wb.worksheets:
+            rows: list[list[str]] = []
+            for row in sheet.iter_rows(values_only=True, max_col=40):
+                values = [str(c).strip() if c is not None else "" for c in row]
+                while values and not values[-1]:
+                    values.pop()
+                if any(values):
+                    rows.append(values)
+                if len(rows) >= 200:
+                    break
+
+            for r_idx, values in enumerate(rows):
+                for c_idx, cell in enumerate(values):
+                    if not cell:
+                        continue
+                    findings.extend(_findings_from_text(cell, page=1, bbox=None))
+
+                    if BLANK_SIGNATURE_LINE.match(cell) or _is_signature_label_only(cell):
+                        # Check nearby cells for a filled name / content
+                        neighbors: list[str] = []
+                        for rr in range(max(0, r_idx - 1), min(len(rows), r_idx + 3)):
+                            row_vals = rows[rr]
+                            for cc in range(max(0, c_idx - 1), min(len(row_vals), c_idx + 3)):
+                                if rr == r_idx and cc == c_idx:
+                                    continue
+                                n = row_vals[cc].strip() if cc < len(row_vals) else ""
+                                if n:
+                                    neighbors.append(n)
+                        signed = any(_looks_like_filled_signature(n) for n in neighbors)
+                        if not signed:
+                            findings.append(
+                                Finding(
+                                    type="missing_signature",
+                                    message=(
+                                        f'Possible blank signature area at sheet "{sheet.title}" '
+                                        f'near cell value "{cell[:60]}"'
+                                    ),
+                                    severity="high",
+                                    page=1,
+                                    text=cell,
+                                )
+                            )
+
+        # Document-level heuristics across all extracted text
+        blob = extract_xlsx_plain_text(path)
+        findings.extend(_document_level_scam_heuristics(blob))
+    finally:
+        wb.close()
+    return findings
+
+
+def _document_level_scam_heuristics(text: str) -> list[Finding]:
+    """Smarter combo detectors across the whole document text."""
+    findings: list[Finding] = []
+    blob = text or ""
+    low = blob.lower()
+    if not low.strip():
+        return findings
+
+    url_count = len(re.findall(r"https?://", low))
+    if url_count >= 3:
+        findings.append(
+            Finding(
+                type="scam_many_links",
+                message=f"Document contains many links ({url_count}) — review for phishing.",
+                severity="medium",
+                page=1,
+                text=f"{url_count} urls",
+            )
+        )
+
+    if re.search(r"https?://", low) and re.search(
+        r"\b(?:password|otp|login|verify|account|wallet|seed\s+phrase)\b", low
+    ):
+        findings.append(
+            Finding(
+                type="scam_link_plus_credentials",
+                message="Link found together with credential/account language — possible phishing.",
+                severity="high",
+                page=1,
+                text="url+credentials",
+            )
+        )
+
+    if re.search(r"\b(?:urgent|immediately|act now)\b", low) and re.search(
+        r"\b(?:payment|wire|transfer|gift\s*card|bitcoin|crypto)\b", low
+    ):
+        findings.append(
+            Finding(
+                type="scam_urgent_payment",
+                message="Urgent language combined with payment request — common scam pattern.",
+                severity="high",
+                page=1,
+                text="urgent+payment",
+            )
+        )
+
+    if re.search(r"\b(?:invoice|billing|payment)\b", low) and re.search(
+        r"https?://(?:bit\.ly|tinyurl\.com|t\.co)/|\bpay\s+here\b", low
+    ):
+        findings.append(
+            Finding(
+                type="scam_invoice_redirect",
+                message="Invoice/billing text with short/redirect payment link — suspicious.",
+                severity="high",
+                page=1,
+                text="invoice+shortlink",
+            )
+        )
+
+    # Homoglyph / lookalike domains (basic)
+    for m in re.finditer(r"https?://([^/\s]+)", blob, flags=re.I):
+        host = m.group(1).lower()
+        if re.search(r"[а-яА-Я]|rnicrosoft|paypa1|g00gle|faceb00k|app1e\.com", host):
+            findings.append(
+                Finding(
+                    type="scam_lookalike_domain",
+                    message=f'Possible lookalike/suspicious domain: "{host}"',
+                    severity="high",
+                    page=1,
+                    text=host,
+                )
+            )
 
     return findings
+
+
+def _subdivide_line_to_letter_boxes(text: str, bbox: list[float]) -> list[dict]:
+    """Approximate per-letter boxes by splitting a line bbox (for OCR lines)."""
+    if not bbox or len(bbox) < 4:
+        return []
+    x0, y0, x1, y1 = [float(v) for v in bbox[:4]]
+    width = max(1.0, x1 - x0)
+    chars = list(text or "")
+    if not chars:
+        return []
+    # Weight spaces as half a letter so letters stay tighter
+    weights = [0.45 if ch.isspace() else 1.0 for ch in chars]
+    total = sum(weights) or 1.0
+    traces: list[dict] = []
+    cursor = x0
+    for ch, w in zip(chars, weights):
+        seg = width * (w / total)
+        if not ch.isspace():
+            traces.append(
+                {
+                    "text": ch,
+                    "bbox": [cursor, y0, cursor + seg, y1],
+                    "level": "letter",
+                }
+            )
+        cursor += seg
+    return traces
+
+
+def _trace_boxes_from_blocks(blocks: list[dict]) -> list[dict]:
+    """Build red-trace targets — line boxes only (fast Scan / paint)."""
+    traces: list[dict] = []
+    for block in blocks or []:
+        text = str(block.get("text") or "")
+        bbox = block.get("bbox")
+        if not bbox or len(bbox) < 4 or not text.strip():
+            continue
+        clean_bbox = [float(v) for v in bbox[:4]]
+        traces.append({"text": text, "bbox": clean_bbox, "level": "line"})
+    return traces
 
 
 def _scan_image_file(path: Path, page: int = 1) -> tuple[list[Finding], dict]:
@@ -418,8 +679,42 @@ def _scan_image_file(path: Path, page: int = 1) -> tuple[list[Finding], dict]:
         "width": size[0],
         "height": size[1],
         "text_sample": (text or "")[:300],
+        "source": "ocr",
+        # Line traces only (avoid huge per-letter payloads)
+        "traces": _trace_boxes_from_blocks(blocks),
     }
     return findings, meta
+
+
+def _pdf_native_letter_traces(page, scale: float = 2.0) -> tuple[list[dict], list[dict]]:
+    """
+    Line boxes from PyMuPDF (fast). Coordinates scaled to rendered preview pixmap.
+    """
+    blocks: list[dict] = []
+    traces: list[dict] = []
+    try:
+        data = page.get_text("dict")
+    except Exception:
+        data = {"blocks": []}
+
+    for block in data.get("blocks", []):
+        if block.get("type", 0) != 0:
+            continue
+        for line in block.get("lines", []):
+            spans = line.get("spans", []) or []
+            if not spans:
+                continue
+            line_text = "".join(span.get("text", "") for span in spans).strip()
+            if not line_text:
+                continue
+            x0 = min(span["bbox"][0] for span in spans) * scale
+            y0 = min(span["bbox"][1] for span in spans) * scale
+            x1 = max(span["bbox"][2] for span in spans) * scale
+            y1 = max(span["bbox"][3] for span in spans) * scale
+            line_bbox = [x0, y0, x1, y1]
+            blocks.append({"text": line_text, "bbox": line_bbox})
+            traces.append({"text": line_text, "bbox": line_bbox, "level": "line"})
+    return blocks, traces
 
 
 def _scan_pdf(path: Path, max_pages: int = 5) -> tuple[list[Finding], list[dict]]:
@@ -432,24 +727,12 @@ def _scan_pdf(path: Path, max_pages: int = 5) -> tuple[list[Finding], list[dict]
             # Prefer native text positions if rich enough.
             native = (page.get_text("text") or "").strip()
             if len(native) >= 40:
-                blocks = []
-                data = page.get_text("dict")
-                for block in data.get("blocks", []):
-                    for line in block.get("lines", []):
-                        line_text = "".join(span.get("text", "") for span in line.get("spans", [])).strip()
-                        if not line_text:
-                            continue
-                        x0 = min(span["bbox"][0] for span in line["spans"])
-                        y0 = min(span["bbox"][1] for span in line["spans"])
-                        x1 = max(span["bbox"][2] for span in line["spans"])
-                        y1 = max(span["bbox"][3] for span in line["spans"])
-                        blocks.append({"text": line_text, "bbox": [x0, y0, x1, y1]})
-                page_findings = _analyze_ocr_blocks(blocks, page=index + 1)
-                # Scale bboxes to rendered preview coordinates (2x matrix like render).
                 scale = 2.0
+                blocks, traces = _pdf_native_letter_traces(page, scale=scale)
+                page_findings = _analyze_ocr_blocks(blocks, page=index + 1)
                 for f in page_findings:
                     if f.bbox:
-                        f.bbox = [v * scale for v in f.bbox]
+                        f.bbox = [float(v) for v in f.bbox]
                 findings.extend(page_findings)
                 pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
                 pages_meta.append(
@@ -458,6 +741,8 @@ def _scan_pdf(path: Path, max_pages: int = 5) -> tuple[list[Finding], list[dict]
                         "width": pix.width,
                         "height": pix.height,
                         "source": "native_text",
+                        "blocks": blocks,
+                        "traces": traces,
                     }
                 )
             else:
@@ -474,6 +759,8 @@ def _scan_pdf(path: Path, max_pages: int = 5) -> tuple[list[Finding], list[dict]
                             "width": meta["width"],
                             "height": meta["height"],
                             "source": "ocr",
+                            "blocks": meta.get("blocks") or [],
+                            "traces": meta.get("traces") or [],
                         }
                     )
                 finally:
@@ -503,7 +790,7 @@ def scan_document(document: Document) -> dict[str, Any]:
         findings = _analyze_plain_text(extract_docx_plain_text(path))
         overlay_mode = "text"
     elif kind == "xlsx":
-        findings = _analyze_plain_text(extract_xlsx_plain_text(path))
+        findings = _analyze_xlsx_cells(path)
         overlay_mode = "text"
     elif kind == "pptx":
         findings = _analyze_plain_text(extract_pptx_plain_text(path))

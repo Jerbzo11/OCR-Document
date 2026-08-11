@@ -10,6 +10,7 @@ from app.dependencies import CurrentUser, DbSession
 from app.models.document import DocumentStatus
 from app.services import document_service, document_scan, editor_service, folder_service, ocr_service, preview_service, recent_service, share_service
 from app.services.docx_render import try_render_docx_to_pdf
+from app.services.xlsx_render import invalidate_xlsx_preview_cache, try_render_xlsx_to_pdf
 from app.services import docx_word_edit
 from app.services.dashboard_stats import build_dashboard_stats, format_bytes
 from app.services.document_service import DocumentServiceError, EDITABLE_EXTS
@@ -333,6 +334,11 @@ async def preview_office_html(
             )
             return HTMLResponse(content=wrapped)
 
+    # Always use styled HTML grid for XLSX View.
+    # Desktop Excel→PDF often clips to print area / first pages on tall sheets.
+    if kind == "xlsx":
+        return HTMLResponse(content=preview_service.xlsx_preview_html(path))
+
     indexed_text = None
     if kind == "docx":
         indexed_text = "\n".join(
@@ -346,31 +352,48 @@ async def preview_office_html(
 
 
 @router.get("/documents/{document_id}/preview-pdf")
-async def preview_docx_pdf(
+async def preview_office_pdf(
     document_id: int,
     db: DbSession,
     user: CurrentUser,
 ):
-    """Exact visual DOCX preview rendered through Microsoft Word → PDF."""
+    """Exact visual preview rendered through Microsoft Word/Excel → PDF."""
     document = share_service.user_can_access_document(db, user, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
-    if preview_service.preview_kind(document) != "docx":
-        raise HTTPException(status_code=400, detail="PDF preview is only for Word documents")
+    kind = preview_service.preview_kind(document)
+    if kind not in {"docx", "xlsx"}:
+        raise HTTPException(
+            status_code=400,
+            detail="PDF preview is only for Word or Excel documents",
+        )
     path = document_service.document_path(document)
     if not path.exists():
         raise HTTPException(status_code=404, detail="File missing")
-    pdf_path = try_render_docx_to_pdf(path)
-    if pdf_path is None or not pdf_path.exists():
-        raise HTTPException(
-            status_code=503,
-            detail="Exact Word preview unavailable. Is Microsoft Word installed?",
-        )
+
+    if kind == "docx":
+        pdf_path = try_render_docx_to_pdf(path)
+        if pdf_path is None or not pdf_path.exists():
+            raise HTTPException(
+                status_code=503,
+                detail="Exact Word preview unavailable. Is Microsoft Word installed?",
+            )
+        label = "Word"
+    else:
+        pdf_path = try_render_xlsx_to_pdf(path)
+        if pdf_path is None or not pdf_path.exists():
+            raise HTTPException(
+                status_code=503,
+                detail="Exact Excel preview unavailable. Is Microsoft Excel installed?",
+            )
+        label = "Excel"
+
     return FileResponse(
         pdf_path,
         media_type="application/pdf",
         filename=f"{Path(document.original_filename).stem}.pdf",
         content_disposition_type="inline",
+        headers={"X-Preview-Source": label},
     )
 
 
@@ -642,6 +665,13 @@ async def edit_document(
         return JSONResponse(status_code=400, content={"detail": str(exc)})
     except EditorServiceError as exc:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    try:
+        if preview_service.preview_kind(updated) == "xlsx":
+            invalidate_xlsx_preview_cache(document_service.document_path(updated))
+    except Exception:
+        pass
+
     background_tasks.add_task(process_document, updated.id)
     return {
         "ok": True,

@@ -109,9 +109,14 @@ def docx_preview_html(path: Path, indexed_text: str | None = None) -> str:
 
 
 def xlsx_preview_html(path: Path) -> str:
-    from app.services.office_text import extract_xlsx_lines
+    from app.services.xlsx_preview import build_xlsx_grid_html
 
-    return _lines_to_html(extract_xlsx_lines(path))
+    try:
+        return build_xlsx_grid_html(path)
+    except Exception:
+        from app.services.office_text import extract_xlsx_lines
+
+        return _lines_to_html(extract_xlsx_lines(path))
 
 
 def pptx_preview_html(path: Path) -> str:

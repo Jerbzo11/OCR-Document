@@ -11,8 +11,8 @@ from PIL import Image, ImageOps
 _lock = threading.Lock()
 _ocr: Any | None = None
 
-# Cap longest image side before OCR — large photos dominate CPU time.
-MAX_OCR_SIDE = 1280
+# Cap longest image side before OCR — smaller = much faster on CPU.
+MAX_OCR_SIDE = 960
 
 
 def get_ocr():
@@ -32,11 +32,36 @@ def get_ocr():
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,
-            text_det_limit_side_len=960,
+            text_det_limit_side_len=736,
             text_det_limit_type="max",
             lang="en",
         )
         return _ocr
+
+
+def warm_ocr() -> None:
+    """Load models + run one tiny predict so the first user Scan is faster."""
+    import time
+
+    ocr = get_ocr()
+    # 64x64 white JPEG
+    img = Image.new("RGB", (64, 64), (255, 255, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=70)
+    tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+    tmp_path = Path(tmp.name)
+    try:
+        tmp.write(buf.getvalue())
+        tmp.close()
+        started = time.time()
+        try:
+            ocr.predict(str(tmp_path))
+        except Exception:
+            pass
+        # Touch log-friendly timing without requiring logger setup
+        _ = time.time() - started
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def prepare_image_jpeg_bytes(image_path: str, max_side: int = MAX_OCR_SIDE) -> tuple[bytes, tuple[int, int]]:
@@ -60,7 +85,7 @@ def prepare_image_jpeg_bytes(image_path: str, max_side: int = MAX_OCR_SIDE) -> t
             rgb = rgb.resize(new_size, Image.Resampling.BILINEAR)
 
         buf = io.BytesIO()
-        rgb.save(buf, format="JPEG", quality=92, optimize=True)
+        rgb.save(buf, format="JPEG", quality=82, optimize=True)
         size = rgb.size
         return buf.getvalue(), size
 
@@ -138,13 +163,15 @@ def ocr_image_with_boxes(image_path: str) -> tuple[str, list[dict], tuple[int, i
     - (width, height) of the prepared image used for OCR
     """
     ocr = get_ocr()
-    prepared = _prepare_image_for_ocr(image_path)
+    data, size = prepare_image_jpeg_bytes(image_path)
+    tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False)
+    tmp_path = Path(tmp.name)
     try:
-        with Image.open(prepared) as img:
-            size = img.size
-        results = ocr.predict(prepared)
+        tmp.write(data)
+        tmp.close()
+        results = ocr.predict(str(tmp_path))
         blocks = _extract_blocks(results)
         text = "\n".join(b["text"] for b in blocks).strip()
         return text, blocks, (int(size[0]), int(size[1]))
     finally:
-        Path(prepared).unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)

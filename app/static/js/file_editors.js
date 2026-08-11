@@ -3512,39 +3512,350 @@
     };
   }
 
-  /* ===================== XLSX (Excel-like) ===================== */
+  /* ===================== XLSX (Excel-like Home ribbon) ===================== */
   function mountXlsx(root, toolbar, payload, onDirty) {
     toolbar.hidden = true;
     const sheets = payload.sheets || { Sheet1: [[""]] };
+    Object.keys(sheets).forEach(function (name) {
+      sheets[name] = (sheets[name] || [[""]]).map(function (row) {
+        return (row || []).map(normalizeSheetCell);
+      });
+    });
+    const sheetMeta = {};
+    const rawMeta = payload.sheet_meta && typeof payload.sheet_meta === "object" ? payload.sheet_meta : {};
+    Object.keys(sheets).forEach(function (name) {
+      const src = rawMeta[name] && typeof rawMeta[name] === "object" ? rawMeta[name] : {};
+      sheetMeta[name] = {
+        colWidths: Object.assign({}, src.colWidths || {}),
+        rowHeights: Object.assign({}, src.rowHeights || {}),
+      };
+    });
+    const DEFAULT_COL_W = 84;
+    const DEFAULT_ROW_H = 24;
     const names = Object.keys(sheets);
-    let active = payload.active_sheet && sheets[payload.active_sheet] ? payload.active_sheet : names[0];
-    let selectedCell = null;
+    let active =
+      payload.active_sheet && sheets[payload.active_sheet]
+        ? payload.active_sheet
+        : names[0];
     let history = null;
+    let clipboard = null;
+    let selecting = false;
+    let editing = false;
+    let formulaEditActive = false;
+    let formulaPointing = false;
+    let pointToken = null;
+    let editCell = { r: 0, c: 0 };
+    let anchor = { r: 0, c: 0 };
+    let sel = { r1: 0, c1: 0, r2: 0, c2: 0 };
+    let findQuery = "";
+    let zoomPct = 100;
+    let resizeCleanup = null;
+    let showFormulas = false;
+    let calcMode = "auto"; // auto | manual
+    let recentFns = [];
+    try {
+      recentFns = JSON.parse(localStorage.getItem("oe-xlsx-recent-fns") || "[]") || [];
+    } catch (_e) {
+      recentFns = [];
+    }
+    const namedRanges =
+      payload.named_ranges && typeof payload.named_ranges === "object"
+        ? Object.assign({}, payload.named_ranges)
+        : {};
+    const watchList = [];
+    let activeRibbonTab = "Home";
+    let openPopup = null;
 
-    const ui = shell(root, "oe-xlsx", "Spreadsheet Editor");
-    const undoBtn = toolBtn("Undo", { title: "Undo (Ctrl+Z)" });
-    const redoBtn = toolBtn("Redo", { title: "Redo (Ctrl+Y)" });
-    ui.ribbon.appendChild(undoBtn);
-    ui.ribbon.appendChild(redoBtn);
-    const formulaWrap = el("div", "oe-formula-bar");
-    formulaWrap.appendChild(el("span", "oe-formula-label", "fx"));
+    const ui = shell(root, "oe-xlsx oe-excel", "Spreadsheet Editor");
+    const menubar = el("div", "oe-excel-menubar");
+    const ribbonHost = ui.ribbon;
+    ribbonHost.innerHTML = "";
+    ribbonHost.classList.add("oe-excel-ribbon-host");
+
+    const homeRibbon = el("div", "oe-excel-ribbon");
+    const formulasRibbon = el("div", "oe-excel-ribbon is-hidden");
+    formulasRibbon.hidden = true;
+    const stubRibbon = el("div", "oe-excel-ribbon oe-excel-ribbon-stub is-hidden");
+    stubRibbon.hidden = true;
+    stubRibbon.appendChild(
+      el(
+        "div",
+        "oe-excel-stub-msg",
+        "This tab’s full tools are next — use Home and Formulas for now."
+      )
+    );
+    ribbonHost.appendChild(homeRibbon);
+    ribbonHost.appendChild(formulasRibbon);
+    ribbonHost.appendChild(stubRibbon);
+
+    const tabButtons = {};
+    ["File", "Home", "Insert", "Page Layout", "Formulas", "Data", "Review", "View"].forEach(
+      function (tab) {
+        const b = el("button", "oe-excel-menuitem" + (tab === "Home" ? " is-active" : ""));
+        b.type = "button";
+        b.textContent = tab;
+        b.addEventListener("click", function () {
+          switchRibbonTab(tab);
+        });
+        tabButtons[tab] = b;
+        menubar.appendChild(b);
+      }
+    );
+    ui.wrap.insertBefore(menubar, ribbonHost);
+
+    function switchRibbonTab(tab) {
+      activeRibbonTab = tab;
+      Object.keys(tabButtons).forEach(function (name) {
+        tabButtons[name].classList.toggle("is-active", name === tab);
+      });
+      const showHome = tab === "Home";
+      const showFormulas = tab === "Formulas";
+      const showStub = !showHome && !showFormulas;
+      homeRibbon.hidden = !showHome;
+      formulasRibbon.hidden = !showFormulas;
+      stubRibbon.hidden = !showStub;
+      homeRibbon.classList.toggle("is-hidden", !showHome);
+      formulasRibbon.classList.toggle("is-hidden", !showFormulas);
+      stubRibbon.classList.toggle("is-hidden", !showStub);
+      if (tab === "File") {
+        stubRibbon.querySelector(".oe-excel-stub-msg").textContent =
+          "File tab: use Save in the editor header to create Editedv1, Editedv2, …";
+      } else if (showStub) {
+        stubRibbon.querySelector(".oe-excel-stub-msg").textContent =
+          tab + " tab tools are next. Use Home or Formulas for now.";
+      }
+      closeOpenPopup();
+    }
+
+    const nameFormula = el("div", "oe-excel-name-formula");
+    const nameBox = el("input", "oe-excel-name-box");
+    nameBox.type = "text";
+    nameBox.readOnly = true;
+    nameBox.value = "A1";
+    const fxControls = el("div", "oe-excel-fx-controls");
+    const fxCancel = toolBtn("✕", { title: "Cancel" });
+    const fxEnter = toolBtn("✓", { title: "Enter" });
+    const fxInsertBtn = toolBtn("fx", { title: "Insert Function" });
+    fxInsertBtn.classList.add("oe-fx-insert-btn");
     const formula = el("input", "oe-formula-input");
     formula.type = "text";
-    formula.placeholder = "Cell value";
-    formulaWrap.appendChild(formula);
-    ui.ribbon.appendChild(formulaWrap);
+    formula.placeholder = "Type =SUM( then drag cells · Enter to compute";
+    fxControls.appendChild(fxCancel);
+    fxControls.appendChild(fxEnter);
+    fxControls.appendChild(fxInsertBtn);
+    nameFormula.appendChild(nameBox);
+    nameFormula.appendChild(fxControls);
+    nameFormula.appendChild(formula);
+    ribbonHost.appendChild(nameFormula);
 
+    const statusBar = el("div", "oe-excel-statusbar");
     const tabs = el("div", "oe-sheet-tabs");
+    const zoomBar = el("div", "oe-excel-zoombar");
+    const zoomOutBtn = toolBtn("−", { title: "Zoom out" });
+    const zoomLabel = el("button", "oe-excel-zoom-label", "100%");
+    zoomLabel.type = "button";
+    zoomLabel.title = "Reset zoom to 100%";
+    const zoomInBtn = toolBtn("+", { title: "Zoom in" });
+    zoomBar.appendChild(zoomOutBtn);
+    zoomBar.appendChild(zoomLabel);
+    zoomBar.appendChild(zoomInBtn);
+    statusBar.appendChild(tabs);
+    statusBar.appendChild(zoomBar);
+
     const wrap = el("div", "oe-sheet-wrap");
     const table = el("table", "oe-sheet-table");
     wrap.appendChild(table);
     ui.stage.appendChild(wrap);
-    ui.stage.appendChild(tabs);
+    ui.stage.appendChild(statusBar);
+
+    function ensureMeta(name) {
+      const key = name || active;
+      if (!sheetMeta[key]) {
+        sheetMeta[key] = { colWidths: {}, rowHeights: {} };
+      }
+      if (!sheetMeta[key].colWidths) sheetMeta[key].colWidths = {};
+      if (!sheetMeta[key].rowHeights) sheetMeta[key].rowHeights = {};
+      return sheetMeta[key];
+    }
+
+    function colWidthPx(c) {
+      const raw = ensureMeta(active).colWidths[String(c)];
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? n : DEFAULT_COL_W;
+    }
+
+    function rowHeightPx(r) {
+      const raw = ensureMeta(active).rowHeights[String(r)];
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? n : DEFAULT_ROW_H;
+    }
+
+    function setColWidthPx(c, px) {
+      ensureMeta(active).colWidths[String(c)] = Math.max(36, Math.min(900, Math.round(px)));
+    }
+
+    function setRowHeightPx(r, px) {
+      ensureMeta(active).rowHeights[String(r)] = Math.max(14, Math.min(400, Math.round(px)));
+    }
+
+    function shiftIndexMap(map, at, delta) {
+      const next = {};
+      Object.keys(map || {}).forEach(function (k) {
+        const i = Number(k);
+        if (!Number.isFinite(i)) return;
+        if (delta > 0) {
+          if (i >= at) next[String(i + delta)] = map[k];
+          else next[String(i)] = map[k];
+        } else {
+          const del = -delta;
+          if (i >= at && i < at + del) return;
+          if (i >= at + del) next[String(i - del)] = map[k];
+          else next[String(i)] = map[k];
+        }
+      });
+      return next;
+    }
+
+    function applyZoom() {
+      const z = Math.max(50, Math.min(200, zoomPct)) / 100;
+      zoomPct = Math.round(z * 100);
+      table.style.fontSize = 0.88 * z + "rem";
+      const padY = Math.max(2, Math.round(5.6 * z));
+      const padX = Math.max(2, Math.round(7.2 * z));
+      const pad =
+        padY / 16 + "rem " + padX / 16 + "rem";
+      const cornerW = Math.round(40 * z) + "px";
+      table.querySelectorAll("th.oe-corner, tbody th.oe-row-header").forEach(function (cell) {
+        cell.style.width = cornerW;
+        cell.style.minWidth = cornerW;
+        cell.style.maxWidth = cornerW;
+        cell.style.padding = pad;
+      });
+      table.querySelectorAll("thead th.oe-col-header").forEach(function (th) {
+        const c = Number(th.dataset.c);
+        const w = Math.round(colWidthPx(c) * z) + "px";
+        th.style.width = w;
+        th.style.minWidth = w;
+        th.style.maxWidth = w;
+        th.style.padding = pad;
+      });
+      table.querySelectorAll("tbody tr[data-r]").forEach(function (tr) {
+        const r = Number(tr.dataset.r);
+        const h = Math.round(rowHeightPx(r) * z) + "px";
+        tr.style.height = h;
+        tr.querySelectorAll("th, td").forEach(function (cell) {
+          cell.style.height = h;
+          cell.style.padding = pad;
+        });
+      });
+      table.querySelectorAll("td[data-c]").forEach(function (td) {
+        const c = Number(td.dataset.c);
+        const w = Math.round(colWidthPx(c) * z) + "px";
+        td.style.width = w;
+        td.style.minWidth = w;
+        td.style.maxWidth = w;
+      });
+      zoomLabel.textContent = zoomPct + "%";
+      wrap.classList.toggle("is-zoomed-out", zoomPct < 100);
+    }
+
+    function endResizeDrag() {
+      if (typeof resizeCleanup === "function") {
+        resizeCleanup();
+        resizeCleanup = null;
+      }
+      document.body.classList.remove("oe-resizing-col", "oe-resizing-row");
+    }
+
+    function startColResize(c, startX) {
+      endResizeDrag();
+      const startW = colWidthPx(c);
+      const z = Math.max(50, Math.min(200, zoomPct)) / 100;
+      document.body.classList.add("oe-resizing-col");
+      function onMove(e) {
+        const dx = (e.clientX - startX) / z;
+        setColWidthPx(c, startW + dx);
+        applyZoom();
+      }
+      function onUp() {
+        endResizeDrag();
+        noteChange(true);
+      }
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
+      resizeCleanup = function () {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+      };
+    }
+
+    function startRowResize(r, startY) {
+      endResizeDrag();
+      const startH = rowHeightPx(r);
+      const z = Math.max(50, Math.min(200, zoomPct)) / 100;
+      document.body.classList.add("oe-resizing-row");
+      function onMove(e) {
+        const dy = (e.clientY - startY) / z;
+        setRowHeightPx(r, startH + dy);
+        applyZoom();
+      }
+      function onUp() {
+        endResizeDrag();
+        noteChange(true);
+      }
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
+      resizeCleanup = function () {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+      };
+    }
+
+    function setZoom(next) {
+      zoomPct = next;
+      applyZoom();
+    }
+
+    zoomOutBtn.addEventListener("click", function () {
+      setZoom(zoomPct - 10);
+    });
+    zoomInBtn.addEventListener("click", function () {
+      setZoom(zoomPct + 10);
+    });
+    zoomLabel.addEventListener("click", function () {
+      setZoom(100);
+    });
+    wrap.addEventListener(
+      "wheel",
+      function (e) {
+        if (!(e.ctrlKey || e.metaKey)) return;
+        e.preventDefault();
+        setZoom(zoomPct + (e.deltaY < 0 ? 10 : -10));
+      },
+      { passive: false }
+    );
+
+    function normalizeSheetCell(raw) {
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        return {
+          v: raw.v == null ? "" : String(raw.v),
+          s: Object.assign({}, raw.s || {}),
+        };
+      }
+      return { v: raw == null ? "" : String(raw), s: {} };
+    }
+
+    function cellAt(r, c) {
+      const rows = sheets[active];
+      ensureSize(rows, r + 1, c + 1);
+      rows[r][c] = normalizeSheetCell(rows[r][c]);
+      return rows[r][c];
+    }
 
     function ensureSize(rows, minR, minC) {
       while (rows.length < minR) rows.push([]);
       rows.forEach(function (row) {
-        while (row.length < minC) row.push("");
+        while (row.length < minC) row.push(normalizeSheetCell(""));
       });
     }
 
@@ -3558,10 +3869,1461 @@
       return s;
     }
 
+    function addr(r, c) {
+      return colName(c) + String(r + 1);
+    }
+
+    function parseAddr(token) {
+      const m = /^([A-Za-z]+)(\d+)$/.exec(String(token || "").trim());
+      if (!m) return null;
+      let c = 0;
+      const letters = m[1].toUpperCase();
+      for (let i = 0; i < letters.length; i += 1) {
+        c = c * 26 + (letters.charCodeAt(i) - 64);
+      }
+      return { r: Number(m[2]) - 1, c: c - 1 };
+    }
+
+    function rangeRef(range) {
+      const n = normSel(range);
+      if (n.r1 === n.r2 && n.c1 === n.c2) return addr(n.r1, n.c1);
+      return addr(n.r1, n.c1) + ":" + addr(n.r2, n.c2);
+    }
+
+    function isFormulaMode() {
+      const fv = String(formula.value || "");
+      if (formulaEditActive && /^\s*=/.test(fv)) return true;
+      if (editing && /^\s*=/.test(fv)) return true;
+      return false;
+    }
+
+    function armFormulaEdit() {
+      editing = true;
+      formulaEditActive = /^\s*=/.test(String(formula.value || ""));
+    }
+
+    function disarmFormulaEdit() {
+      editing = false;
+      formulaEditActive = false;
+      formulaPointing = false;
+      pointToken = null;
+    }
+
+    function findFormulaInsertSite(v) {
+      const text = String(v || "");
+      // Prefer replacing argument inside the last open function call: =SUM( … )
+      const open = text.lastIndexOf("(");
+      if (open >= 0) {
+        const afterOpen = text.slice(open + 1);
+        const closeRel = afterOpen.indexOf(")");
+        const inside = (closeRel >= 0 ? afterOpen.slice(0, closeRel) : afterOpen).trim();
+        if (
+          inside === "" ||
+          /^[A-Za-z]{1,3}\d{1,7}(?::[A-Za-z]{1,3}\d{1,7})?$/i.test(inside)
+        ) {
+          return {
+            start: open + 1,
+            end: closeRel >= 0 ? open + 1 + closeRel : text.length,
+            needsClose: closeRel < 0,
+          };
+        }
+      }
+      // After = or operator at end (e.g. = / =A1+ )
+      const m = /^(.*?)([A-Za-z]{1,3}\d{1,7}(?::[A-Za-z]{1,3}\d{1,7})?)?$/i.exec(text);
+      if (m && /[=+\-*/,]$/.test(m[1] || "")) {
+        const start = (m[1] || "").length;
+        return {
+          start: start,
+          end: text.length,
+          needsClose: false,
+        };
+      }
+      return { start: text.length, end: text.length, needsClose: false };
+    }
+
+    function applyPointRange(range) {
+      const ref = rangeRef(range);
+      let v = String(formula.value || "");
+      if (!/^\s*=/.test(v)) v = "=" + v;
+
+      if (pointToken && pointToken.start >= 0 && pointToken.end >= pointToken.start) {
+        const tail = v.slice(pointToken.end);
+        v = v.slice(0, pointToken.start) + ref + tail;
+        pointToken = {
+          start: pointToken.start,
+          end: pointToken.start + ref.length,
+        };
+      } else {
+        const site = findFormulaInsertSite(v);
+        let left = v.slice(0, site.start);
+        let right = v.slice(site.end);
+        if (site.needsClose && right.charAt(0) !== ")") right = ")" + right;
+        v = left + ref + right;
+        pointToken = { start: site.start, end: site.start + ref.length };
+      }
+
+      formula.value = v;
+      formulaEditActive = true;
+      editing = true;
+      mirrorFormulaToEditCell();
+      window.setTimeout(function () {
+        try {
+          formula.focus();
+          formula.setSelectionRange(pointToken.end, pointToken.end);
+        } catch (_e) {}
+      }, 0);
+    }
+
+    function cellNumeric(r, c, visiting) {
+      const key = r + ":" + c;
+      if (visiting[key]) return NaN;
+      const raw = String(cellAt(r, c).v || "").trim();
+      if (raw === "") return NaN;
+      visiting[key] = true;
+      const val = evalFormulaValue(raw, visiting);
+      delete visiting[key];
+      return val;
+    }
+
+    function collectNums(argText, visiting) {
+      const nums = [];
+      collectCellValues(argText, visiting).forEach(function (v) {
+        if (typeof v === "number" && !isNaN(v)) nums.push(v);
+      });
+      return nums;
+    }
+
+    function collectCellValues(argText, visiting) {
+      const out = [];
+      String(argText || "")
+        .split(",")
+        .forEach(function (part) {
+          part = part.trim();
+          if (!part) return;
+          const rm = /^([A-Za-z]+\d+)\s*:\s*([A-Za-z]+\d+)$/i.exec(part);
+          if (rm) {
+            const a = parseAddr(rm[1]);
+            const b = parseAddr(rm[2]);
+            if (!a || !b) return;
+            const r1 = Math.min(a.r, b.r);
+            const r2 = Math.max(a.r, b.r);
+            const c1 = Math.min(a.c, b.c);
+            const c2 = Math.max(a.c, b.c);
+            for (let r = r1; r <= r2; r += 1) {
+              for (let c = c1; c <= c2; c += 1) {
+                const raw = String(cellAt(r, c).v || "").trim();
+                if (raw === "") continue;
+                if (/^\s*=/.test(raw)) {
+                  const v = evalFormulaValue(raw, visiting);
+                  if (v !== "" && v != null && !(typeof v === "number" && isNaN(v))) out.push(v);
+                } else {
+                  const n = Number(String(raw).replace(/,/g, ""));
+                  out.push(isNaN(n) ? raw : n);
+                }
+              }
+            }
+            return;
+          }
+          const a = parseAddr(part);
+          if (a) {
+            const raw = String(cellAt(a.r, a.c).v || "").trim();
+            if (raw === "") return;
+            if (/^\s*=/.test(raw)) {
+              const v = evalFormulaValue(raw, visiting);
+              if (v !== "" && v != null && !(typeof v === "number" && isNaN(v))) out.push(v);
+            } else {
+              const n = Number(String(raw).replace(/,/g, ""));
+              out.push(isNaN(n) ? raw : n);
+            }
+            return;
+          }
+          if (/^".*"$/.test(part)) {
+            out.push(part.slice(1, -1));
+            return;
+          }
+          const n = Number(part);
+          if (!isNaN(n)) out.push(n);
+        });
+      return out;
+    }
+
+    function splitFnArgs(s) {
+      const args = [];
+      let cur = "";
+      let depth = 0;
+      let inQ = false;
+      for (let i = 0; i < s.length; i += 1) {
+        const ch = s.charAt(i);
+        if (ch === '"') {
+          inQ = !inQ;
+          cur += ch;
+          continue;
+        }
+        if (!inQ) {
+          if (ch === "(") depth += 1;
+          if (ch === ")") depth -= 1;
+          if (ch === "," && depth === 0) {
+            args.push(cur.trim());
+            cur = "";
+            continue;
+          }
+        }
+        cur += ch;
+      }
+      if (cur.trim() !== "") args.push(cur.trim());
+      return args;
+    }
+
+    function cellNumericOrText(r, c, visiting) {
+      const key = r + ":" + c;
+      if (visiting[key]) return NaN;
+      const raw = String(cellAt(r, c).v || "").trim();
+      if (raw === "") return "";
+      visiting[key] = true;
+      let val;
+      if (/^\s*=/.test(raw)) val = evalFormulaValue(raw, visiting);
+      else {
+        const n = Number(String(raw).replace(/,/g, ""));
+        val = isNaN(n) ? raw : n;
+      }
+      delete visiting[key];
+      return val;
+    }
+
+    function evalAtom(token, visiting) {
+      const t = String(token || "").trim();
+      if (t === "") return "";
+      if (/^#(NAME\?|VALUE!|N\/A|REF!|DIV\/0!)$/i.test(t)) return t.toUpperCase();
+      if (/^".*"$/.test(t)) return t.slice(1, -1);
+      if (/^TRUE$/i.test(t)) return true;
+      if (/^FALSE$/i.test(t)) return false;
+      if (/^-?\d+(?:\.\d+)?$/.test(t)) return Number(t);
+      if (namedRanges[t]) return evalAtom(namedRanges[t], visiting);
+      const namedKey = Object.keys(namedRanges).find(function (k) {
+        return k.toUpperCase() === t.toUpperCase();
+      });
+      if (namedKey) return evalAtom(namedRanges[namedKey], visiting);
+      const addrTok = parseAddr(t);
+      if (addrTok) return cellNumericOrText(addrTok.r, addrTok.c, visiting);
+      return evalFormulaValue("=" + t, visiting);
+    }
+
+    function toNum(v) {
+      if (typeof v === "number") return v;
+      if (typeof v === "boolean") return v ? 1 : 0;
+      if (v == null || v === "") return NaN;
+      return Number(String(v).replace(/,/g, ""));
+    }
+
+    function truthy(v) {
+      if (typeof v === "boolean") return v;
+      if (typeof v === "number") return v !== 0 && !isNaN(v);
+      if (v == null) return false;
+      const s = String(v).trim();
+      if (s === "" || s.toUpperCase() === "FALSE") return false;
+      if (s.toUpperCase() === "TRUE") return true;
+      const n = Number(s);
+      if (!isNaN(n)) return n !== 0;
+      return s.length > 0;
+    }
+
+    function callSheetFn(name, argsStr, visiting) {
+      const fn = String(name || "").toUpperCase();
+      const args = splitFnArgs(argsStr);
+      const nums = collectNums(argsStr, visiting);
+      const vals = collectCellValues(argsStr, visiting);
+      const a0 = function () { return evalAtom(args[0], visiting); };
+      const a1 = function () { return evalAtom(args[1], visiting); };
+      const a2 = function () { return evalAtom(args[2], visiting); };
+      const n0 = function () { return toNum(a0()); };
+      const n1 = function () { return toNum(a1()); };
+      const n2 = function () { return toNum(a2()); };
+      const s0 = function () {
+        const v = a0();
+        return v == null ? "" : String(v);
+      };
+
+      function excelSerialFromDate(d) {
+        // Excel serial day (UTC), epoch 1899-12-30
+        return (d.getTime() - Date.UTC(1899, 11, 30)) / 86400000;
+      }
+      function dateFromExcelSerial(n) {
+        return new Date(Date.UTC(1899, 11, 30) + Math.floor(n) * 86400000);
+      }
+      function parseDateLike(v) {
+        if (typeof v === "number" && !isNaN(v)) return dateFromExcelSerial(v);
+        const d = new Date(String(v));
+        return isNaN(d.getTime()) ? null : d;
+      }
+      function matchCriteria(val, criteria) {
+        const c = criteria == null ? "" : String(criteria);
+        const m = /^(<=|>=|<>|<|>|=)?(.*)$/.exec(c);
+        const op = m[1] || "=";
+        const rhsRaw = m[2];
+        const rhsNum = Number(String(rhsRaw).replace(/,/g, ""));
+        const valNum = toNum(val);
+        const bothNum = !isNaN(valNum) && !isNaN(rhsNum) && String(rhsRaw).trim() !== "";
+        if (bothNum) {
+          if (op === "=") return valNum === rhsNum;
+          if (op === "<>") return valNum !== rhsNum;
+          if (op === "<") return valNum < rhsNum;
+          if (op === ">") return valNum > rhsNum;
+          if (op === "<=") return valNum <= rhsNum;
+          if (op === ">=") return valNum >= rhsNum;
+        }
+        const lhs = String(val == null ? "" : val).toLowerCase();
+        const rhs = String(rhsRaw).toLowerCase();
+        if (op === "<>") return lhs !== rhs;
+        if (op === "=") return lhs === rhs;
+        return lhs === rhs;
+      }
+      function expandRangeAddrs(token) {
+        let part = String(token || "").trim();
+        if (namedRanges[part]) part = String(namedRanges[part]);
+        else {
+          const up = part.toUpperCase();
+          const hit = Object.keys(namedRanges).find(function (k) {
+            return k.toUpperCase() === up;
+          });
+          if (hit) part = String(namedRanges[hit]);
+        }
+        part = part.replace(/\$/g, "");
+        const rm = /^([A-Za-z]+\d+)\s*:\s*([A-Za-z]+\d+)$/i.exec(part);
+        const cells = [];
+        if (rm) {
+          const a = parseAddr(rm[1]);
+          const b = parseAddr(rm[2]);
+          if (!a || !b) return cells;
+          const r1 = Math.min(a.r, b.r);
+          const r2 = Math.max(a.r, b.r);
+          const c1 = Math.min(a.c, b.c);
+          const c2 = Math.max(a.c, b.c);
+          for (let r = r1; r <= r2; r += 1) {
+            for (let c = c1; c <= c2; c += 1) cells.push({ r: r, c: c });
+          }
+          return cells;
+        }
+        const one = parseAddr(part);
+        if (one) cells.push(one);
+        return cells;
+      }
+      function stdev(sample) {
+        if (!nums.length) return 0;
+        const mean = nums.reduce(function (a, b) { return a + b; }, 0) / nums.length;
+        const denom = sample ? nums.length - 1 : nums.length;
+        if (denom <= 0) return 0;
+        const sse = nums.reduce(function (a, b) { return a + (b - mean) * (b - mean); }, 0);
+        return Math.sqrt(sse / denom);
+      }
+
+      // ---- Math / aggregate ----
+      if (fn === "SUM") return nums.reduce(function (a, b) { return a + b; }, 0);
+      if (fn === "SUMSQ") return nums.reduce(function (a, b) { return a + b * b; }, 0);
+      if (fn === "PRODUCT") {
+        return nums.length ? nums.reduce(function (a, b) { return a * b; }, 1) : 0;
+      }
+      if (fn === "AVERAGE" || fn === "AVG" || fn === "MEAN") {
+        return nums.length ? nums.reduce(function (a, b) { return a + b; }, 0) / nums.length : 0;
+      }
+      if (fn === "COUNT") return nums.length;
+      if (fn === "COUNTA") return vals.length;
+      if (fn === "COUNTBLANK") {
+        let blank = 0;
+        args.forEach(function (tok) {
+          expandRangeAddrs(tok).forEach(function (pos) {
+            if (String(cellAt(pos.r, pos.c).v || "").trim() === "") blank += 1;
+          });
+        });
+        return blank;
+      }
+      if (fn === "MIN") return nums.length ? Math.min.apply(null, nums) : 0;
+      if (fn === "MAX") return nums.length ? Math.max.apply(null, nums) : 0;
+      if (fn === "MEDIAN") {
+        if (!nums.length) return 0;
+        const s = nums.slice().sort(function (a, b) { return a - b; });
+        const mid = Math.floor(s.length / 2);
+        return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+      }
+      if (fn === "MODE" || fn === "MODE.SNGL") {
+        if (!nums.length) return 0;
+        const freq = {};
+        let best = nums[0];
+        let bestN = 0;
+        nums.forEach(function (n) {
+          freq[n] = (freq[n] || 0) + 1;
+          if (freq[n] > bestN) {
+            bestN = freq[n];
+            best = n;
+          }
+        });
+        return best;
+      }
+      if (fn === "LARGE") {
+        const s = nums.slice().sort(function (a, b) { return b - a; });
+        const k = Math.max(1, Math.floor(n1() || 1)) - 1;
+        return s[k] != null ? s[k] : 0;
+      }
+      if (fn === "SMALL") {
+        const s = nums.slice().sort(function (a, b) { return a - b; });
+        const k = Math.max(1, Math.floor(n1() || 1)) - 1;
+        return s[k] != null ? s[k] : 0;
+      }
+      if (fn === "STDEV" || fn === "STDEV.S") return stdev(true);
+      if (fn === "STDEVP" || fn === "STDEV.P") return stdev(false);
+      if (fn === "VAR" || fn === "VAR.S") {
+        const s = stdev(true);
+        return s * s;
+      }
+      if (fn === "VARP" || fn === "VAR.P") {
+        const s = stdev(false);
+        return s * s;
+      }
+      if (fn === "SUMPRODUCT") {
+        // Simple: product of paired nums from first two ranges, else product of all nums
+        if (args.length >= 2) {
+          const a = expandRangeAddrs(args[0]);
+          const b = expandRangeAddrs(args[1]);
+          const len = Math.min(a.length, b.length);
+          let sum = 0;
+          for (let i = 0; i < len; i += 1) {
+            const va = toNum(cellNumericOrText(a[i].r, a[i].c, visiting));
+            const vb = toNum(cellNumericOrText(b[i].r, b[i].c, visiting));
+            if (!isNaN(va) && !isNaN(vb)) sum += va * vb;
+          }
+          return sum;
+        }
+        return nums.reduce(function (a, b) { return a + b; }, 0);
+      }
+      if (fn === "SUMIF") {
+        const range = expandRangeAddrs(args[0]);
+        const crit = args[1] != null ? evalAtom(args[1], visiting) : "";
+        const sumRange = args[2] != null ? expandRangeAddrs(args[2]) : range;
+        let sum = 0;
+        for (let i = 0; i < range.length; i += 1) {
+          const rv = cellNumericOrText(range[i].r, range[i].c, visiting);
+          if (!matchCriteria(rv, crit)) continue;
+          const pos = sumRange[i] || range[i];
+          const sv = toNum(cellNumericOrText(pos.r, pos.c, visiting));
+          if (!isNaN(sv)) sum += sv;
+        }
+        return sum;
+      }
+      if (fn === "COUNTIF") {
+        const range = expandRangeAddrs(args[0]);
+        const crit = args[1] != null ? evalAtom(args[1], visiting) : "";
+        let count = 0;
+        range.forEach(function (pos) {
+          const rv = cellNumericOrText(pos.r, pos.c, visiting);
+          if (matchCriteria(rv, crit)) count += 1;
+        });
+        return count;
+      }
+      if (fn === "AVERAGEIF") {
+        const range = expandRangeAddrs(args[0]);
+        const crit = args[1] != null ? evalAtom(args[1], visiting) : "";
+        const avgRange = args[2] != null ? expandRangeAddrs(args[2]) : range;
+        let sum = 0;
+        let count = 0;
+        for (let i = 0; i < range.length; i += 1) {
+          const rv = cellNumericOrText(range[i].r, range[i].c, visiting);
+          if (!matchCriteria(rv, crit)) continue;
+          const pos = avgRange[i] || range[i];
+          const sv = toNum(cellNumericOrText(pos.r, pos.c, visiting));
+          if (!isNaN(sv)) {
+            sum += sv;
+            count += 1;
+          }
+        }
+        return count ? sum / count : 0;
+      }
+
+      // ---- Math ----
+      if (fn === "ABS") return Math.abs(n0());
+      if (fn === "SIGN") {
+        const n = n0();
+        return n > 0 ? 1 : n < 0 ? -1 : 0;
+      }
+      if (fn === "INT") return Math.floor(n0());
+      if (fn === "TRUNC") {
+        const n = n0();
+        const d = args[1] != null ? n1() : 0;
+        const f = Math.pow(10, d || 0);
+        return (n < 0 ? -1 : 1) * Math.floor(Math.abs(n) * f) / f;
+      }
+      if (fn === "CEILING" || fn === "CEILING.MATH") {
+        const n = n0();
+        const sig = args[1] != null ? Math.abs(n1()) || 1 : 1;
+        return Math.ceil(n / sig) * sig;
+      }
+      if (fn === "FLOOR" || fn === "FLOOR.MATH") {
+        const n = n0();
+        const sig = args[1] != null ? Math.abs(n1()) || 1 : 1;
+        return Math.floor(n / sig) * sig;
+      }
+      if (fn === "ROUND") {
+        const n = n0();
+        const d = args[1] != null ? n1() : 0;
+        const f = Math.pow(10, d || 0);
+        return Math.round(n * f) / f;
+      }
+      if (fn === "ROUNDUP") {
+        const n = n0();
+        const d = args[1] != null ? n1() : 0;
+        const f = Math.pow(10, d || 0);
+        return (n >= 0 ? Math.ceil(n * f) : Math.floor(n * f)) / f;
+      }
+      if (fn === "ROUNDDOWN") {
+        const n = n0();
+        const d = args[1] != null ? n1() : 0;
+        const f = Math.pow(10, d || 0);
+        return (n >= 0 ? Math.floor(n * f) : Math.ceil(n * f)) / f;
+      }
+      if (fn === "MOD") {
+        const n = n0();
+        const d = n1();
+        return d ? ((n % d) + d) % d : NaN;
+      }
+      if (fn === "POWER" || fn === "POW") return Math.pow(n0(), n1());
+      if (fn === "SQRT") return Math.sqrt(n0());
+      if (fn === "EXP") return Math.exp(n0());
+      if (fn === "LN") return Math.log(n0());
+      if (fn === "LOG10") return Math.log(n0()) / Math.LN10;
+      if (fn === "LOG") {
+        const n = n0();
+        const base = args[1] != null ? n1() : 10;
+        return Math.log(n) / Math.log(base);
+      }
+      if (fn === "PI") return Math.PI;
+      if (fn === "RAND") return Math.random();
+      if (fn === "RANDBETWEEN") {
+        const lo = Math.ceil(n0());
+        const hi = Math.floor(n1());
+        return Math.floor(Math.random() * (hi - lo + 1)) + lo;
+      }
+      if (fn === "EVEN") {
+        const n = n0();
+        const e = n >= 0 ? Math.ceil(n) : Math.floor(n);
+        return e % 2 === 0 ? e : e + (n >= 0 ? 1 : -1);
+      }
+      if (fn === "ODD") {
+        const n = n0();
+        let e = n >= 0 ? Math.ceil(n) : Math.floor(n);
+        if (e % 2 === 0) e += n >= 0 ? 1 : -1;
+        return e;
+      }
+      if (fn === "FACT") {
+        const n = Math.floor(n0());
+        if (n < 0 || n > 170) return NaN;
+        let f = 1;
+        for (let i = 2; i <= n; i += 1) f *= i;
+        return f;
+      }
+      if (fn === "SIN") return Math.sin(n0());
+      if (fn === "COS") return Math.cos(n0());
+      if (fn === "TAN") return Math.tan(n0());
+      if (fn === "ASIN") return Math.asin(n0());
+      if (fn === "ACOS") return Math.acos(n0());
+      if (fn === "ATAN") return Math.atan(n0());
+      if (fn === "ATAN2") return Math.atan2(n0(), n1());
+      if (fn === "DEGREES") return (n0() * 180) / Math.PI;
+      if (fn === "RADIANS") return (n0() * Math.PI) / 180;
+
+      // ---- Logical ----
+      if (fn === "IF") {
+        return truthy(a0())
+          ? evalAtom(args[1] != null ? args[1] : "TRUE", visiting)
+          : evalAtom(args[2] != null ? args[2] : "FALSE", visiting);
+      }
+      if (fn === "IFS") {
+        for (let i = 0; i + 1 < args.length; i += 2) {
+          if (truthy(evalAtom(args[i], visiting))) return evalAtom(args[i + 1], visiting);
+        }
+        return "#N/A";
+      }
+      if (fn === "IFERROR") {
+        const v = a0();
+        if (
+          v === "#VALUE!" ||
+          v === "#NAME?" ||
+          v === "#N/A" ||
+          v === "#DIV/0!" ||
+          (typeof v === "number" && isNaN(v))
+        ) {
+          return a1();
+        }
+        return v;
+      }
+      if (fn === "IFNA") {
+        const v = a0();
+        return v === "#N/A" ? a1() : v;
+      }
+      if (fn === "AND") {
+        return args.every(function (a) { return truthy(evalAtom(a, visiting)); });
+      }
+      if (fn === "OR") {
+        return args.some(function (a) { return truthy(evalAtom(a, visiting)); });
+      }
+      if (fn === "XOR") {
+        let t = 0;
+        args.forEach(function (a) {
+          if (truthy(evalAtom(a, visiting))) t += 1;
+        });
+        return t % 2 === 1;
+      }
+      if (fn === "NOT") return !truthy(a0());
+      if (fn === "TRUE") return true;
+      if (fn === "FALSE") return false;
+
+      // ---- Text ----
+      if (fn === "LEN") return s0().length;
+      if (fn === "UPPER") return s0().toUpperCase();
+      if (fn === "LOWER") return s0().toLowerCase();
+      if (fn === "PROPER") {
+        return s0().replace(/\w\S*/g, function (w) {
+          return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+        });
+      }
+      if (fn === "TRIM") return s0().replace(/\s+/g, " ").trim();
+      if (fn === "CLEAN") return s0().replace(/[\x00-\x1F]/g, "");
+      if (fn === "LEFT") {
+        const n = args[1] != null ? n1() : 1;
+        return s0().slice(0, Math.max(0, n || 0));
+      }
+      if (fn === "RIGHT") {
+        const s = s0();
+        const n = args[1] != null ? n1() : 1;
+        return s.slice(Math.max(0, s.length - (n || 0)));
+      }
+      if (fn === "MID") {
+        const s = s0();
+        const start = Math.max(1, Math.floor(n1() || 1)) - 1;
+        const len = Math.max(0, Math.floor(n2() || 0));
+        return s.substr(start, len);
+      }
+      if (fn === "REPT") {
+        const n = Math.max(0, Math.floor(n1() || 0));
+        return n > 5000 ? "#VALUE!" : s0().repeat(n);
+      }
+      if (fn === "REPLACE") {
+        const s = s0();
+        const start = Math.max(1, Math.floor(n1() || 1)) - 1;
+        const len = Math.max(0, Math.floor(n2() || 0));
+        const rep = args[3] != null ? String(evalAtom(args[3], visiting) == null ? "" : evalAtom(args[3], visiting)) : "";
+        return s.slice(0, start) + rep + s.slice(start + len);
+      }
+      if (fn === "SUBSTITUTE") {
+        const s = s0();
+        const oldS = String(a1() == null ? "" : a1());
+        const newS = String(a2() == null ? "" : a2());
+        const instance = args[3] != null ? Math.floor(toNum(evalAtom(args[3], visiting))) : 0;
+        if (!instance) return s.split(oldS).join(newS);
+        let seen = 0;
+        let out = "";
+        let i = 0;
+        while (i < s.length) {
+          if (s.substr(i, oldS.length) === oldS) {
+            seen += 1;
+            if (seen === instance) {
+              out += newS;
+              i += oldS.length;
+              continue;
+            }
+          }
+          out += s.charAt(i);
+          i += 1;
+        }
+        return out;
+      }
+      if (fn === "FIND") {
+        const findText = String(a0() == null ? "" : a0());
+        const within = String(a1() == null ? "" : a1());
+        const start = args[2] != null ? Math.max(1, Math.floor(n2())) : 1;
+        const idx = within.indexOf(findText, start - 1);
+        return idx < 0 ? "#VALUE!" : idx + 1;
+      }
+      if (fn === "SEARCH") {
+        const findText = String(a0() == null ? "" : a0()).toLowerCase();
+        const within = String(a1() == null ? "" : a1()).toLowerCase();
+        const start = args[2] != null ? Math.max(1, Math.floor(n2())) : 1;
+        const idx = within.indexOf(findText, start - 1);
+        return idx < 0 ? "#VALUE!" : idx + 1;
+      }
+      if (fn === "EXACT") return s0() === String(a1() == null ? "" : a1());
+      if (fn === "VALUE") {
+        const n = Number(String(s0()).replace(/,/g, ""));
+        return isNaN(n) ? "#VALUE!" : n;
+      }
+      if (fn === "T") {
+        const v = a0();
+        return typeof v === "string" ? v : "";
+      }
+      if (fn === "N") {
+        const v = a0();
+        if (typeof v === "number") return v;
+        if (typeof v === "boolean") return v ? 1 : 0;
+        return 0;
+      }
+      if (fn === "CHAR") return String.fromCharCode(Math.floor(n0()) || 0);
+      if (fn === "CODE") return s0().charCodeAt(0) || 0;
+      if (fn === "CONCAT" || fn === "CONCATENATE") {
+        return args
+          .map(function (a) {
+            const v = evalAtom(a, visiting);
+            return v == null ? "" : String(v);
+          })
+          .join("");
+      }
+      if (fn === "TEXTJOIN") {
+        const delim = String(a0() == null ? "" : a0());
+        const ignoreEmpty = truthy(a1());
+        const parts = [];
+        for (let i = 2; i < args.length; i += 1) {
+          collectCellValues(args[i], visiting).forEach(function (v) {
+            const s = v == null ? "" : String(v);
+            if (ignoreEmpty && s === "") return;
+            parts.push(s);
+          });
+          if (!expandRangeAddrs(args[i]).length && args[i]) {
+            const v = evalAtom(args[i], visiting);
+            const s = v == null ? "" : String(v);
+            if (!(ignoreEmpty && s === "")) parts.push(s);
+          }
+        }
+        return parts.join(delim);
+      }
+      if (fn === "TEXT") {
+        const v = a0();
+        const fmt = String(a1() == null ? "0" : a1());
+        const n = toNum(v);
+        if (!isNaN(n)) {
+          if (/0\.00/.test(fmt)) return n.toFixed(2);
+          if (/0%/.test(fmt)) return Math.round(n * 1000) / 10 + "%";
+          if (/#,##0/.test(fmt)) {
+            const parts = n.toFixed(fmt.indexOf(".") >= 0 ? 2 : 0).split(".");
+            parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+            return parts.join(".");
+          }
+          return String(n);
+        }
+        return String(v == null ? "" : v);
+      }
+
+      // ---- Lookup / ref ----
+      if (fn === "CHOOSE") {
+        const idx = Math.floor(n0());
+        if (idx < 1 || idx >= args.length) return "#VALUE!";
+        return evalAtom(args[idx], visiting);
+      }
+      if (fn === "INDEX") {
+        const cells = expandRangeAddrs(args[0]);
+        const row = Math.max(1, Math.floor(n1() || 1));
+        const col = args[2] != null ? Math.max(1, Math.floor(n2() || 1)) : 1;
+        // Treat range as row-major rectangle
+        if (!cells.length) return "#REF!";
+        const r0 = Math.min.apply(null, cells.map(function (p) { return p.r; }));
+        const c0 = Math.min.apply(null, cells.map(function (p) { return p.c; }));
+        const target = cells.filter(function (p) {
+          return p.r === r0 + row - 1 && p.c === c0 + col - 1;
+        })[0];
+        if (!target) return "#REF!";
+        return cellNumericOrText(target.r, target.c, visiting);
+      }
+      if (fn === "MATCH") {
+        const lookup = a0();
+        const cells = expandRangeAddrs(args[1]);
+        const type = args[2] != null ? n2() : 1;
+        for (let i = 0; i < cells.length; i += 1) {
+          const v = cellNumericOrText(cells[i].r, cells[i].c, visiting);
+          if (type === 0) {
+            if (String(v) === String(lookup) || toNum(v) === toNum(lookup)) return i + 1;
+          } else if (String(v) === String(lookup)) return i + 1;
+        }
+        return "#N/A";
+      }
+      if (fn === "VLOOKUP") {
+        const lookup = a0();
+        const table = expandRangeAddrs(args[1]);
+        const colIndex = Math.max(1, Math.floor(n2() || 1));
+        if (!table.length) return "#N/A";
+        const r1 = Math.min.apply(null, table.map(function (p) { return p.r; }));
+        const r2 = Math.max.apply(null, table.map(function (p) { return p.r; }));
+        const c1 = Math.min.apply(null, table.map(function (p) { return p.c; }));
+        for (let r = r1; r <= r2; r += 1) {
+          const key = cellNumericOrText(r, c1, visiting);
+          if (String(key) === String(lookup) || toNum(key) === toNum(lookup)) {
+            return cellNumericOrText(r, c1 + colIndex - 1, visiting);
+          }
+        }
+        return "#N/A";
+      }
+      if (fn === "HLOOKUP") {
+        const lookup = a0();
+        const table = expandRangeAddrs(args[1]);
+        const rowIndex = Math.max(1, Math.floor(n2() || 1));
+        if (!table.length) return "#N/A";
+        const c1 = Math.min.apply(null, table.map(function (p) { return p.c; }));
+        const c2 = Math.max.apply(null, table.map(function (p) { return p.c; }));
+        const r1 = Math.min.apply(null, table.map(function (p) { return p.r; }));
+        for (let c = c1; c <= c2; c += 1) {
+          const key = cellNumericOrText(r1, c, visiting);
+          if (String(key) === String(lookup) || toNum(key) === toNum(lookup)) {
+            return cellNumericOrText(r1 + rowIndex - 1, c, visiting);
+          }
+        }
+        return "#N/A";
+      }
+
+      // ---- Date / time ----
+      if (fn === "TODAY") {
+        const d = new Date();
+        d.setHours(0, 0, 0, 0);
+        return excelSerialFromDate(d);
+      }
+      if (fn === "NOW") return excelSerialFromDate(new Date());
+      if (fn === "DATE") {
+        const d = new Date(Date.UTC(Math.floor(n0()), Math.floor(n1()) - 1, Math.floor(n2())));
+        return excelSerialFromDate(d);
+      }
+      if (fn === "YEAR") {
+        const d = parseDateLike(a0());
+        return d ? d.getUTCFullYear() : "#VALUE!";
+      }
+      if (fn === "MONTH") {
+        const d = parseDateLike(a0());
+        return d ? d.getUTCMonth() + 1 : "#VALUE!";
+      }
+      if (fn === "DAY") {
+        const d = parseDateLike(a0());
+        return d ? d.getUTCDate() : "#VALUE!";
+      }
+      if (fn === "HOUR") {
+        const d = parseDateLike(a0());
+        return d ? d.getHours() : "#VALUE!";
+      }
+      if (fn === "MINUTE") {
+        const d = parseDateLike(a0());
+        return d ? d.getMinutes() : "#VALUE!";
+      }
+      if (fn === "SECOND") {
+        const d = parseDateLike(a0());
+        return d ? d.getSeconds() : "#VALUE!";
+      }
+      if (fn === "WEEKDAY") {
+        const d = parseDateLike(a0());
+        if (!d) return "#VALUE!";
+        const js = d.getUTCDay(); // 0 Sun
+        const returnType = args[1] != null ? Math.floor(n1()) : 1;
+        if (returnType === 2) return js === 0 ? 7 : js; // Mon=1
+        if (returnType === 3) return js === 0 ? 6 : js - 1; // Mon=0
+        return js + 1; // Sun=1
+      }
+      if (fn === "EDATE") {
+        const d = parseDateLike(a0());
+        if (!d) return "#VALUE!";
+        const nd = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + Math.floor(n1()), d.getUTCDate()));
+        return excelSerialFromDate(nd);
+      }
+      if (fn === "EOMONTH") {
+        const d = parseDateLike(a0());
+        if (!d) return "#VALUE!";
+        const nd = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + Math.floor(n1()) + 1, 0));
+        return excelSerialFromDate(nd);
+      }
+      if (fn === "DAYS") {
+        const d1 = parseDateLike(a0());
+        const d2 = parseDateLike(a1());
+        if (!d1 || !d2) return "#VALUE!";
+        return Math.round((d1.getTime() - d2.getTime()) / 86400000);
+      }
+
+      // ---- Info ----
+      if (fn === "ISBLANK") {
+        if (/^[A-Za-z]+\d+$/i.test(String(args[0] || "").trim())) {
+          const p = parseAddr(args[0]);
+          return p ? String(cellAt(p.r, p.c).v || "").trim() === "" : true;
+        }
+        const v = a0();
+        return v === "" || v == null;
+      }
+      if (fn === "ISNUMBER") {
+        const v = a0();
+        return typeof v === "number" && !isNaN(v);
+      }
+      if (fn === "ISTEXT") return typeof a0() === "string";
+      if (fn === "ISLOGICAL") return typeof a0() === "boolean";
+      if (fn === "ISERROR") {
+        const v = a0();
+        return (
+          v === "#VALUE!" ||
+          v === "#NAME?" ||
+          v === "#N/A" ||
+          v === "#REF!" ||
+          v === "#DIV/0!" ||
+          (typeof v === "number" && isNaN(v))
+        );
+      }
+      if (fn === "ISEVEN") return Math.floor(n0()) % 2 === 0;
+      if (fn === "ISODD") return Math.floor(n0()) % 2 !== 0;
+      if (fn === "TYPE") {
+        const v = a0();
+        if (typeof v === "number") return 1;
+        if (typeof v === "string") return 2;
+        if (typeof v === "boolean") return 4;
+        return 16;
+      }
+      if (fn === "ISERR") {
+        const v = a0();
+        return (
+          v === "#VALUE!" ||
+          v === "#NAME?" ||
+          v === "#REF!" ||
+          v === "#DIV/0!" ||
+          (typeof v === "number" && isNaN(v))
+        );
+      }
+      if (fn === "ISNA") return a0() === "#N/A";
+      if (fn === "NA") return "#N/A";
+      if (fn === "ERROR.TYPE" || fn === "ERRORTYPE") {
+        const v = a0();
+        if (v === "#NULL!") return 1;
+        if (v === "#DIV/0!") return 2;
+        if (v === "#VALUE!") return 3;
+        if (v === "#REF!") return 4;
+        if (v === "#NAME?") return 5;
+        if (v === "#NUM!") return 6;
+        if (v === "#N/A") return 7;
+        return "#N/A";
+      }
+
+      // ---- Lookup extras ----
+      if (fn === "ROW") {
+        if (!args[0]) return editCell.r + 1;
+        const cells = expandRangeAddrs(args[0]);
+        if (cells.length) return cells[0].r + 1;
+        const p = parseAddr(args[0]);
+        return p ? p.r + 1 : "#REF!";
+      }
+      if (fn === "COLUMN") {
+        if (!args[0]) return editCell.c + 1;
+        const cells = expandRangeAddrs(args[0]);
+        if (cells.length) return cells[0].c + 1;
+        const p = parseAddr(args[0]);
+        return p ? p.c + 1 : "#REF!";
+      }
+      if (fn === "ROWS") {
+        const cells = expandRangeAddrs(args[0]);
+        if (!cells.length) return 1;
+        const r1 = Math.min.apply(null, cells.map(function (p) { return p.r; }));
+        const r2 = Math.max.apply(null, cells.map(function (p) { return p.r; }));
+        return r2 - r1 + 1;
+      }
+      if (fn === "COLUMNS") {
+        const cells = expandRangeAddrs(args[0]);
+        if (!cells.length) return 1;
+        const c1 = Math.min.apply(null, cells.map(function (p) { return p.c; }));
+        const c2 = Math.max.apply(null, cells.map(function (p) { return p.c; }));
+        return c2 - c1 + 1;
+      }
+      if (fn === "INDIRECT") {
+        const ref = String(a0() == null ? "" : a0()).trim();
+        const cells = expandRangeAddrs(ref);
+        if (cells.length === 1) return cellNumericOrText(cells[0].r, cells[0].c, visiting);
+        if (cells.length > 1) return "#VALUE!";
+        const p = parseAddr(ref);
+        if (!p) return "#REF!";
+        return cellNumericOrText(p.r, p.c, visiting);
+      }
+      if (fn === "ADDRESS") {
+        const r = Math.floor(n0());
+        const c = Math.floor(n1());
+        if (r < 1 || c < 1) return "#VALUE!";
+        return "$" + colName(c - 1) + "$" + r;
+      }
+      if (fn === "RANK") {
+        const num = n0();
+        const cells = expandRangeAddrs(args[1]);
+        const order = args[2] != null ? n2() : 0;
+        const nums = cells
+          .map(function (p) {
+            return toNum(cellNumericOrText(p.r, p.c, visiting));
+          })
+          .filter(function (n) {
+            return !isNaN(n);
+          });
+        nums.sort(function (a, b) {
+          return order === 1 ? a - b : b - a;
+        });
+        const idx = nums.indexOf(num);
+        return idx < 0 ? "#N/A" : idx + 1;
+      }
+
+      // ---- Date extras ----
+      if (fn === "TIME") {
+        const h = n0();
+        const m = n1();
+        const s = n2();
+        return (h * 3600 + m * 60 + s) / 86400;
+      }
+      if (fn === "YEARFRAC") {
+        const d1 = parseDateLike(a0());
+        const d2 = parseDateLike(a1());
+        if (!d1 || !d2) return "#VALUE!";
+        return Math.abs(d2.getTime() - d1.getTime()) / (86400000 * 365.25);
+      }
+
+      // ---- Financial ----
+      if (fn === "PMT") {
+        const rate = n0();
+        const nper = n1();
+        const pv = n2();
+        const fv = args[3] != null ? toNum(evalAtom(args[3], visiting)) : 0;
+        const type = args[4] != null ? toNum(evalAtom(args[4], visiting)) : 0;
+        if (!nper) return "#NUM!";
+        if (!rate) return -(pv + fv) / nper;
+        const pvif = Math.pow(1 + rate, nper);
+        return -(rate * (pv * pvif + fv)) / ((1 + rate * type) * (pvif - 1));
+      }
+      if (fn === "FV") {
+        const rate = n0();
+        const nper = n1();
+        const pmt = n2();
+        const pv = args[3] != null ? toNum(evalAtom(args[3], visiting)) : 0;
+        const type = args[4] != null ? toNum(evalAtom(args[4], visiting)) : 0;
+        if (!rate) return -(pv + pmt * nper);
+        const pvif = Math.pow(1 + rate, nper);
+        return -(pv * pvif + pmt * (1 + rate * type) * (pvif - 1) / rate);
+      }
+      if (fn === "PV") {
+        const rate = n0();
+        const nper = n1();
+        const pmt = n2();
+        const fv = args[3] != null ? toNum(evalAtom(args[3], visiting)) : 0;
+        const type = args[4] != null ? toNum(evalAtom(args[4], visiting)) : 0;
+        if (!rate) return -(fv + pmt * nper);
+        const pvif = Math.pow(1 + rate, nper);
+        return -(fv + pmt * (1 + rate * type) * (pvif - 1) / rate) / pvif;
+      }
+      if (fn === "NPER") {
+        const rate = n0();
+        const pmt = n1();
+        const pv = n2();
+        const fv = args[3] != null ? toNum(evalAtom(args[3], visiting)) : 0;
+        const type = args[4] != null ? toNum(evalAtom(args[4], visiting)) : 0;
+        if (!rate) {
+          if (!pmt) return "#NUM!";
+          return -(pv + fv) / pmt;
+        }
+        const num = pmt * (1 + rate * type) - fv * rate;
+        const den = pv * rate + pmt * (1 + rate * type);
+        if (!den || num / den <= 0) return "#NUM!";
+        return Math.log(num / den) / Math.log(1 + rate);
+      }
+      if (fn === "RATE") {
+        const nper = n0();
+        const pmt = n1();
+        const pv = n2();
+        const fv = args[3] != null ? toNum(evalAtom(args[3], visiting)) : 0;
+        const type = args[4] != null ? toNum(evalAtom(args[4], visiting)) : 0;
+        let guess = args[5] != null ? toNum(evalAtom(args[5], visiting)) : 0.1;
+        if (!nper) return "#NUM!";
+        for (let i = 0; i < 40; i += 1) {
+          const y =
+            pv * Math.pow(1 + guess, nper) +
+            pmt * (1 + guess * type) * (Math.pow(1 + guess, nper) - 1) / (guess || 1e-12) +
+            fv;
+          const dy =
+            nper * pv * Math.pow(1 + guess, nper - 1) +
+            pmt * (1 + guess * type) *
+              ((nper * guess * Math.pow(1 + guess, nper - 1) - (Math.pow(1 + guess, nper) - 1)) /
+                Math.pow(guess || 1e-12, 2)) +
+            pmt * type * (Math.pow(1 + guess, nper) - 1) / (guess || 1e-12);
+          if (!dy) break;
+          const next = guess - y / dy;
+          if (Math.abs(next - guess) < 1e-8) return next;
+          guess = next;
+        }
+        return guess;
+      }
+      if (fn === "NPV") {
+        const rate = n0();
+        let npv = 0;
+        let period = 1;
+        for (let i = 1; i < args.length; i += 1) {
+          const cells = expandRangeAddrs(args[i]);
+          if (cells.length) {
+            cells.forEach(function (p) {
+              const v = toNum(cellNumericOrText(p.r, p.c, visiting));
+              npv += v / Math.pow(1 + rate, period);
+              period += 1;
+            });
+          } else {
+            npv += toNum(evalAtom(args[i], visiting)) / Math.pow(1 + rate, period);
+            period += 1;
+          }
+        }
+        return npv;
+      }
+      if (fn === "IRR") {
+        const vals = collectCellValues(args[0], visiting)
+          .map(function (v) {
+            return toNum(v);
+          })
+          .filter(function (n) {
+            return !isNaN(n);
+          });
+        if (vals.length < 2) return "#NUM!";
+        let guess = args[1] != null ? n1() : 0.1;
+        for (let i = 0; i < 50; i += 1) {
+          let npv = 0;
+          let dnpv = 0;
+          for (let t = 0; t < vals.length; t += 1) {
+            npv += vals[t] / Math.pow(1 + guess, t);
+            if (t > 0) dnpv -= (t * vals[t]) / Math.pow(1 + guess, t + 1);
+          }
+          if (!dnpv) break;
+          const next = guess - npv / dnpv;
+          if (Math.abs(next - guess) < 1e-8) return next;
+          guess = next;
+        }
+        return guess;
+      }
+      if (fn === "IPMT") {
+        const rate = n0();
+        const per = n1();
+        const nper = n2();
+        const pv = toNum(evalAtom(args[3], visiting));
+        const fv = args[4] != null ? toNum(evalAtom(args[4], visiting)) : 0;
+        const type = args[5] != null ? toNum(evalAtom(args[5], visiting)) : 0;
+        const pmt = callSheetFn("PMT", [rate, nper, pv, fv, type].join(","), visiting);
+        let ip;
+        if (per === 1 && type === 1) ip = 0;
+        else {
+          const pvNow = callSheetFn(
+            "FV",
+            [rate, per - 1 - type, pmt, pv, type].join(","),
+            visiting
+          );
+          ip = toNum(pvNow) * rate;
+        }
+        return -ip;
+      }
+      if (fn === "PPMT") {
+        const rate = n0();
+        const per = n1();
+        const nper = n2();
+        const pv = toNum(evalAtom(args[3], visiting));
+        const fv = args[4] != null ? toNum(evalAtom(args[4], visiting)) : 0;
+        const type = args[5] != null ? toNum(evalAtom(args[5], visiting)) : 0;
+        const pmt = toNum(callSheetFn("PMT", [rate, nper, pv, fv, type].join(","), visiting));
+        const ipmt = toNum(
+          callSheetFn("IPMT", [rate, per, nper, pv, fv, type].join(","), visiting)
+        );
+        return pmt - ipmt;
+      }
+      if (fn === "SLN") {
+        const cost = n0();
+        const salvage = n1();
+        const life = n2();
+        if (!life) return "#DIV/0!";
+        return (cost - salvage) / life;
+      }
+      if (fn === "SYD") {
+        const cost = n0();
+        const salvage = n1();
+        const life = n2();
+        const per = toNum(evalAtom(args[3], visiting));
+        if (!life) return "#DIV/0!";
+        return ((cost - salvage) * (life - per + 1) * 2) / (life * (life + 1));
+      }
+      if (fn === "DB") {
+        const cost = n0();
+        const salvage = n1();
+        const life = n2();
+        const period = toNum(evalAtom(args[3], visiting));
+        if (!life || cost <= 0) return "#NUM!";
+        const rate = Math.round((1 - Math.pow(salvage / cost, 1 / life)) * 1000) / 1000;
+        let dep = 0;
+        let book = cost;
+        for (let i = 1; i <= period; i += 1) {
+          dep = book * rate;
+          book -= dep;
+        }
+        return dep;
+      }
+      if (fn === "EFFECT") {
+        const nom = n0();
+        const npery = n1();
+        if (!npery) return "#NUM!";
+        return Math.pow(1 + nom / npery, npery) - 1;
+      }
+      if (fn === "NOMINAL") {
+        const effect = n0();
+        const npery = n1();
+        if (!npery) return "#NUM!";
+        return npery * (Math.pow(1 + effect, 1 / npery) - 1);
+      }
+
+      // ---- Engineering ----
+      if (fn === "BIN2DEC") {
+        const s = String(s0());
+        if (!/^[01]+$/.test(s)) return "#NUM!";
+        return parseInt(s, 2);
+      }
+      if (fn === "DEC2BIN") {
+        let n = Math.floor(n0());
+        const places = args[1] != null ? Math.floor(n1()) : 0;
+        if (n < 0) return "#NUM!";
+        let s = n.toString(2);
+        if (places > s.length) s = Array(places - s.length + 1).join("0") + s;
+        return s;
+      }
+      if (fn === "HEX2DEC") {
+        const s = String(s0());
+        if (!/^[0-9A-Fa-f]+$/.test(s)) return "#NUM!";
+        return parseInt(s, 16);
+      }
+      if (fn === "DEC2HEX") {
+        let n = Math.floor(n0());
+        const places = args[1] != null ? Math.floor(n1()) : 0;
+        if (n < 0) return "#NUM!";
+        let s = n.toString(16).toUpperCase();
+        if (places > s.length) s = Array(places - s.length + 1).join("0") + s;
+        return s;
+      }
+      if (fn === "DELTA") {
+        const a = n0();
+        const b = args[1] != null ? n1() : 0;
+        return a === b ? 1 : 0;
+      }
+      if (fn === "GESTEP") {
+        const n = n0();
+        const step = args[1] != null ? n1() : 0;
+        return n >= step ? 1 : 0;
+      }
+
+      // Unknown function name
+      return "#NAME?";
+    }
+
+    function evalFormulaValue(raw, visiting) {
+      if (raw == null || raw === "") return 0;
+      const text = String(raw).trim();
+      if (!text) return 0;
+      if (text.charAt(0) !== "=") {
+        const n = Number(String(text).replace(/,/g, ""));
+        return isNaN(n) ? text : n;
+      }
+      let expr = text.slice(1).trim();
+      visiting = visiting || {};
+
+      expr = expr.replace(
+        /([A-Za-z]+\d+)\s*(<=|>=|<>|=|<|>)\s*(".*?"|[A-Za-z]+\d+|-?\d+(?:\.\d+)?)/g,
+        function (_m, left, op, right) {
+          const lv = evalAtom(left, visiting);
+          const rv = evalAtom(right, visiting);
+          let ok = false;
+          if (op === "<>") ok = lv != rv;
+          else if (op === "=") ok = lv == rv;
+          else {
+            const ln = toNum(lv);
+            const rn = toNum(rv);
+            if (op === "<") ok = ln < rn;
+            if (op === ">") ok = ln > rn;
+            if (op === "<=") ok = ln <= rn;
+            if (op === ">=") ok = ln >= rn;
+          }
+          return ok ? "TRUE" : "FALSE";
+        }
+      );
+
+      let guard = 0;
+      while (guard < 30) {
+        guard += 1;
+        const m = /\b([A-Za-z]+)\s*\(([^()]*)\)/.exec(expr);
+        if (!m) break;
+        const result = callSheetFn(m[1], m[2], visiting);
+        let repl;
+        if (typeof result === "string") {
+          if (
+            result === "#NAME?" ||
+            result === "#VALUE!" ||
+            result === "#N/A" ||
+            result === "#REF!" ||
+            result === "#DIV/0!"
+          ) {
+            repl = result;
+          } else repl = JSON.stringify(result);
+        } else if (typeof result === "boolean") repl = result ? "TRUE" : "FALSE";
+        else if (typeof result === "number" && !isNaN(result)) repl = String(result);
+        else repl = "NaN";
+        expr = expr.slice(0, m.index) + repl + expr.slice(m.index + m[0].length);
+        if (
+          repl === "#NAME?" ||
+          repl === "#VALUE!" ||
+          repl === "#N/A" ||
+          repl === "#REF!" ||
+          repl === "#DIV/0!"
+        ) {
+          // Keep going only if wrapped later; for lone errors return now
+          if (!/[A-Za-z]+\s*\(/.test(expr.slice(0, m.index) + expr.slice(m.index + repl.length))) {
+            return repl;
+          }
+        }
+      }
+
+      expr = expr.replace(/[A-Za-z]+\d+/g, function (ref) {
+        if (/^(TRUE|FALSE)$/i.test(ref)) return ref.toUpperCase();
+        const a = parseAddr(ref);
+        if (!a) return "NaN";
+        const v = cellNumericOrText(a.r, a.c, visiting);
+        if (typeof v === "number") return isNaN(v) ? "NaN" : String(v);
+        if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+        if (v === "" || v == null) return "0";
+        return JSON.stringify(String(v));
+      });
+
+      if (/^TRUE$/i.test(expr.trim())) return true;
+      if (/^FALSE$/i.test(expr.trim())) return false;
+      if (/^".*"$/.test(expr.trim())) {
+        try {
+          return JSON.parse(expr.trim());
+        } catch (_e2) {
+          return expr.trim().slice(1, -1);
+        }
+      }
+      const safe = expr
+        .replace(/\bTRUE\b/gi, "true")
+        .replace(/\bFALSE\b/gi, "false");
+      if (!/^[\d.\s+\-*/()truefalse,"]+$/i.test(safe)) return "#VALUE!";
+      try {
+        const out = Function('"use strict"; return (' + safe + ");")();
+        return out;
+      } catch (_e3) {
+        return "#VALUE!";
+      }
+    }
+
+    function displayForCell(cell, r, c) {
+      const raw = String(cell.v == null ? "" : cell.v);
+      if ((editing || formulaEditActive) && editCell.r === r && editCell.c === c) return raw;
+      if (!/^\s*=/.test(raw)) return raw;
+      if (showFormulas) return raw;
+      const v = evalFormulaValue(raw, {});
+      if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+      if (typeof v === "string") {
+        if (
+          v === "#NAME?" ||
+          v === "#VALUE!" ||
+          v === "#N/A" ||
+          v === "#REF!" ||
+          v === "#DIV/0!"
+        ) {
+          return v;
+        }
+        return v;
+      }
+      if (typeof v === "number" && !isNaN(v)) {
+        if (/^\s*=\s*(TODAY|NOW|DATE|EDATE|EOMONTH)\s*\(/i.test(raw)) {
+          const d = new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 86400000);
+          if (/^\s*=\s*NOW\s*\(/i.test(raw)) {
+            return d.toLocaleString();
+          }
+          return d.toLocaleDateString();
+        }
+        const fmt = cell.s && cell.s.numFmt;
+        if (fmt === "0%") return Math.round(v * 1000) / 10 + "%";
+        if (fmt === "0") return String(Math.round(v));
+        if (fmt === "0.00" || fmt === "#,##0.00" || fmt === "$#,##0.00") {
+          const fixed = v.toFixed(2);
+          if (fmt === "#,##0.00" || fmt === "$#,##0.00") {
+            const parts = fixed.split(".");
+            parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+            return (fmt.charAt(0) === "$" ? "$" : "") + parts.join(".");
+          }
+          return fixed;
+        }
+        if (Math.abs(v - Math.round(v)) < 1e-9) return String(Math.round(v));
+        return String(Math.round(v * 1e6) / 1e6);
+      }
+      return "#VALUE!";
+    }
+
+    function mirrorFormulaToEditCell() {
+      if (!editing && !formulaEditActive) return;
+      const cell = cellAt(editCell.r, editCell.c);
+      cell.v = formula.value;
+      const td = table.querySelector(
+        'td[data-r="' + editCell.r + '"][data-c="' + editCell.c + '"]'
+      );
+      if (td) td.textContent = formula.value;
+    }
+
+    function normSel(range) {
+      return {
+        r1: Math.min(range.r1, range.r2),
+        c1: Math.min(range.c1, range.c2),
+        r2: Math.max(range.r1, range.r2),
+        c2: Math.max(range.c1, range.c2),
+      };
+    }
+
+    function selectionList(range) {
+      const n = normSel(range || sel);
+      const out = [];
+      for (let r = n.r1; r <= n.r2; r += 1) {
+        for (let c = n.c1; c <= n.c2; c += 1) out.push({ r: r, c: c });
+      }
+      return out;
+    }
+
+    function setSelection(r1, c1, r2, c2, opts) {
+      sel = { r1: r1, c1: c1, r2: r2 == null ? r1 : r2, c2: c2 == null ? c1 : c2 };
+      paintSelection();
+      if (opts && opts.skipFormulaSync) return;
+      if (isFormulaMode() || formulaEditActive) return;
+      syncFormulaFromActive();
+    }
+
+    function activeCorner() {
+      return { r: sel.r2, c: sel.c2 };
+    }
+
+    function paintSelection() {
+      const n = normSel(sel);
+      nameBox.value =
+        n.r1 === n.r2 && n.c1 === n.c2
+          ? addr(n.r1, n.c1)
+          : addr(n.r1, n.c1) + ":" + addr(n.r2, n.c2);
+      table.querySelectorAll("td").forEach(function (td) {
+        const r = Number(td.dataset.r);
+        const c = Number(td.dataset.c);
+        const inRange = r >= n.r1 && r <= n.r2 && c >= n.c1 && c <= n.c2;
+        td.classList.toggle("is-selected", inRange);
+        td.classList.toggle("is-active", r === sel.r2 && c === sel.c2);
+      });
+    }
+
+    function applyStyleToTd(td, cell) {
+      const s = cell.s || {};
+      td.style.fontWeight = s.bold ? "700" : "";
+      td.style.fontStyle = s.italic ? "italic" : "";
+      td.style.textDecoration = s.underline ? "underline" : "";
+      td.style.fontSize = s.size ? s.size + "pt" : "";
+      td.style.fontFamily = s.font || "";
+      td.style.color = s.color ? "#" + String(s.color).replace(/^#/, "") : "";
+      td.style.backgroundColor = s.fill ? "#" + String(s.fill).replace(/^#/, "") : "";
+      td.style.textAlign = s.align || "";
+      td.style.verticalAlign = s.valign || "";
+      td.style.whiteSpace = s.wrap ? "pre-wrap" : "nowrap";
+    }
+
     function captureSnap() {
       return {
         sheets: JSON.parse(JSON.stringify(sheets)),
+        sheetMeta: JSON.parse(JSON.stringify(sheetMeta)),
+        namedRanges: JSON.parse(JSON.stringify(namedRanges)),
         active: active,
+        sel: JSON.parse(JSON.stringify(sel)),
       };
     }
 
@@ -3569,13 +5331,37 @@
       Object.keys(sheets).forEach(function (k) {
         delete sheets[k];
       });
-      const copy = (snap && snap.sheets) || { Sheet1: [[""]] };
+      Object.keys(sheetMeta).forEach(function (k) {
+        delete sheetMeta[k];
+      });
+      Object.keys(namedRanges).forEach(function (k) {
+        delete namedRanges[k];
+      });
+      const copy = (snap && snap.sheets) || { Sheet1: [[normalizeSheetCell("")]] };
       Object.keys(copy).forEach(function (k) {
         sheets[k] = copy[k];
       });
-      active = snap && snap.active && sheets[snap.active] ? snap.active : Object.keys(sheets)[0];
-      selectedCell = null;
-      formula.value = "";
+      const metaCopy = (snap && snap.sheetMeta) || {};
+      Object.keys(sheets).forEach(function (k) {
+        const src = metaCopy[k] || {};
+        sheetMeta[k] = {
+          colWidths: Object.assign({}, src.colWidths || {}),
+          rowHeights: Object.assign({}, src.rowHeights || {}),
+        };
+      });
+      const namesCopy = (snap && snap.namedRanges) || {};
+      Object.keys(namesCopy).forEach(function (k) {
+        namedRanges[k] = namesCopy[k];
+      });
+      active =
+        snap && snap.active && sheets[snap.active]
+          ? snap.active
+          : Object.keys(sheets)[0];
+      sel = (snap && snap.sel) || { r1: 0, c1: 0, r2: 0, c2: 0 };
+      editing = false;
+      formulaEditActive = false;
+      formulaPointing = false;
+      pointToken = null;
       renderTabs();
       renderSheet();
     }
@@ -3587,6 +5373,23 @@
       else history.schedulePush();
     }
 
+    function syncFormulaFromActive() {
+      if (editing) return;
+      const a = activeCorner();
+      const cell = cellAt(a.r, a.c);
+      formula.value = cell.v;
+    }
+
+    function commitFormula() {
+      const cell = cellAt(editCell.r, editCell.c);
+      cell.v = formula.value;
+      const keep = { r: editCell.r, c: editCell.c };
+      disarmFormulaEdit();
+      noteChange(true);
+      renderSheet();
+      setSelection(keep.r, keep.c);
+    }
+
     function renderTabs() {
       tabs.innerHTML = "";
       Object.keys(sheets).forEach(function (name) {
@@ -3594,165 +5397,1348 @@
         b.classList.add("oe-sheet-tab");
         b.addEventListener("click", function () {
           active = name;
-          selectedCell = null;
-          formula.value = "";
+          setSelection(0, 0, 0, 0);
           renderTabs();
           renderSheet();
         });
         tabs.appendChild(b);
       });
+      const add = toolBtn("+", { title: "New sheet" });
+      add.classList.add("oe-sheet-tab", "oe-sheet-add");
+      add.addEventListener("click", function () {
+        let i = Object.keys(sheets).length + 1;
+        let name = "Sheet" + i;
+        while (sheets[name]) {
+          i += 1;
+          name = "Sheet" + i;
+        }
+        sheets[name] = [[normalizeSheetCell("")]];
+        ensureMeta(name);
+        active = name;
+        noteChange(true);
+        renderTabs();
+        renderSheet();
+        setSelection(0, 0, 0, 0);
+      });
+      tabs.appendChild(add);
     }
 
     function renderSheet() {
-      const rows = sheets[active] || [[""]];
-      ensureSize(rows, 15, 10);
+      const rows = sheets[active] || [[normalizeSheetCell("")]];
+      ensureSize(rows, 20, 12);
       sheets[active] = rows;
+      ensureMeta(active);
       table.innerHTML = "";
+      table.style.tableLayout = "fixed";
       const head = el("thead");
       const hr = el("tr");
       hr.appendChild(el("th", "oe-corner", ""));
       for (let c = 0; c < rows[0].length; c += 1) {
-        hr.appendChild(el("th", "", colName(c)));
+        const th = el("th", "oe-col-header", colName(c));
+        th.dataset.c = String(c);
+        th.title = "Drag edge to resize column";
+        const handle = el("div", "oe-col-resizer");
+        handle.title = "Drag to resize column";
+        handle.addEventListener("mousedown", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          startColResize(c, e.clientX);
+        });
+        th.appendChild(handle);
+        hr.appendChild(th);
       }
       head.appendChild(hr);
       table.appendChild(head);
       const body = el("tbody");
       rows.forEach(function (row, r) {
         const tr = el("tr");
-        tr.appendChild(el("th", "", String(r + 1)));
-        row.forEach(function (cell, c) {
+        tr.dataset.r = String(r);
+        const rh = el("th", "oe-row-header", String(r + 1));
+        rh.dataset.r = String(r);
+        rh.title = "Drag edge to resize row";
+        const rHandle = el("div", "oe-row-resizer");
+        rHandle.title = "Drag to resize row";
+        rHandle.addEventListener("mousedown", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          startRowResize(r, e.clientY);
+        });
+        rh.appendChild(rHandle);
+        tr.appendChild(rh);
+        row.forEach(function (raw, c) {
+          const cell = normalizeSheetCell(raw);
+          row[c] = cell;
           const td = el("td");
-          td.contentEditable = "true";
           td.dataset.r = String(r);
           td.dataset.c = String(c);
-          td.textContent = cell == null ? "" : String(cell);
-          td.addEventListener("focus", function () {
-            selectedCell = td;
-            formula.value = td.textContent;
-            table.querySelectorAll("td.is-selected").forEach(function (n) {
-              n.classList.remove("is-selected");
-            });
-            td.classList.add("is-selected");
-          });
-          td.addEventListener("input", function () {
-            sheets[active][r][c] = td.textContent;
-            if (selectedCell === td) formula.value = td.textContent;
-            noteChange(false);
-          });
-          td.addEventListener("keydown", function (e) {
-            if (e.key === "Tab") {
-              e.preventDefault();
-              const next = e.shiftKey ? td.previousElementSibling : td.nextElementSibling;
-              if (next && next.isContentEditable) next.focus();
-            }
-            if (e.key === "Enter") {
-              e.preventDefault();
-              const nextRow = body.children[r + 1];
-              if (nextRow) {
-                const target = nextRow.children[c + 1];
-                if (target) target.focus();
-              }
-            }
-          });
+          td.textContent = displayForCell(cell, r, c);
+          if (/^\s*=/.test(cell.v || "")) td.title = cell.v;
+          td.tabIndex = 0;
+          applyStyleToTd(td, cell);
           tr.appendChild(td);
         });
         body.appendChild(tr);
       });
       table.appendChild(body);
+      paintSelection();
+      applyZoom();
     }
 
+    function beginEdit() {
+      formulaPointing = false;
+      pointToken = null;
+      editCell = { r: sel.r2, c: sel.c2 };
+      editing = true;
+      formulaEditActive = /^\s*=/.test(String(formula.value || cellAt(editCell.r, editCell.c).v || ""));
+      formula.focus();
+      formula.select();
+    }
+
+    function applyStylePatch(patch) {
+      selectionList().forEach(function (pos) {
+        const cell = cellAt(pos.r, pos.c);
+        Object.keys(patch).forEach(function (k) {
+          if (patch[k] == null || patch[k] === false) delete cell.s[k];
+          else cell.s[k] = patch[k];
+        });
+      });
+      noteChange(true);
+      renderSheet();
+    }
+
+    function toggleStyleFlag(key) {
+      const cells = selectionList().map(function (pos) {
+        return cellAt(pos.r, pos.c);
+      });
+      const turnOn = !cells.every(function (c) {
+        return !!c.s[key];
+      });
+      const patch = {};
+      patch[key] = turnOn ? true : false;
+      applyStylePatch(patch);
+    }
+
+    function clearContents() {
+      selectionList().forEach(function (pos) {
+        cellAt(pos.r, pos.c).v = "";
+      });
+      noteChange(true);
+      renderSheet();
+      syncFormulaFromActive();
+    }
+
+    function clearAll() {
+      selectionList().forEach(function (pos) {
+        const cell = cellAt(pos.r, pos.c);
+        cell.v = "";
+        cell.s = {};
+      });
+      noteChange(true);
+      renderSheet();
+      syncFormulaFromActive();
+    }
+
+    function copySelection(isCut) {
+      const n = normSel(sel);
+      const data = [];
+      for (let r = n.r1; r <= n.r2; r += 1) {
+        const row = [];
+        for (let c = n.c1; c <= n.c2; c += 1) {
+          row.push(JSON.parse(JSON.stringify(cellAt(r, c))));
+        }
+        data.push(row);
+      }
+      clipboard = { cells: data, cut: !!isCut, from: n };
+      try {
+        const text = data
+          .map(function (row) {
+            return row.map(function (c) {
+              return c.v;
+            }).join("\t");
+          })
+          .join("\n");
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text);
+        }
+      } catch (_e) {}
+      if (isCut) {
+        clearContents();
+      }
+    }
+
+    function pasteClipboard() {
+      if (!clipboard || !clipboard.cells || !clipboard.cells.length) return;
+      const start = activeCorner();
+      clipboard.cells.forEach(function (row, ri) {
+        row.forEach(function (cell, ci) {
+          const target = cellAt(start.r + ri, start.c + ci);
+          target.v = cell.v;
+          target.s = Object.assign({}, cell.s || {});
+        });
+      });
+      const endR = start.r + clipboard.cells.length - 1;
+      const endC = start.c + clipboard.cells[0].length - 1;
+      setSelection(start.r, start.c, endR, endC);
+      noteChange(true);
+      renderSheet();
+    }
+
+    function insertRows(above) {
+      const n = normSel(sel);
+      const rows = sheets[active];
+      const width = (rows[0] && rows[0].length) || 1;
+      const count = n.r2 - n.r1 + 1;
+      const at = above ? n.r1 : n.r2 + 1;
+      for (let i = 0; i < count; i += 1) {
+        const blank = [];
+        for (let c = 0; c < width; c += 1) blank.push(normalizeSheetCell(""));
+        rows.splice(at + i, 0, blank);
+      }
+      const meta = ensureMeta(active);
+      meta.rowHeights = shiftIndexMap(meta.rowHeights, at, count);
+      noteChange(true);
+      renderSheet();
+    }
+
+    function insertCols(left) {
+      const n = normSel(sel);
+      const rows = sheets[active];
+      const count = n.c2 - n.c1 + 1;
+      const at = left ? n.c1 : n.c2 + 1;
+      rows.forEach(function (row) {
+        for (let i = 0; i < count; i += 1) row.splice(at + i, 0, normalizeSheetCell(""));
+      });
+      const meta = ensureMeta(active);
+      meta.colWidths = shiftIndexMap(meta.colWidths, at, count);
+      noteChange(true);
+      renderSheet();
+    }
+
+    function deleteRows() {
+      const n = normSel(sel);
+      const rows = sheets[active];
+      if (rows.length <= 1) return;
+      const count = n.r2 - n.r1 + 1;
+      rows.splice(n.r1, count);
+      if (!rows.length) rows.push([normalizeSheetCell("")]);
+      const meta = ensureMeta(active);
+      meta.rowHeights = shiftIndexMap(meta.rowHeights, n.r1, -count);
+      setSelection(Math.min(n.r1, rows.length - 1), n.c1);
+      noteChange(true);
+      renderSheet();
+    }
+
+    function deleteCols() {
+      const n = normSel(sel);
+      const rows = sheets[active];
+      if (!rows[0] || rows[0].length <= 1) return;
+      const count = n.c2 - n.c1 + 1;
+      rows.forEach(function (row) {
+        row.splice(n.c1, count);
+      });
+      const meta = ensureMeta(active);
+      meta.colWidths = shiftIndexMap(meta.colWidths, n.c1, -count);
+      setSelection(n.r1, Math.min(n.c1, rows[0].length - 1));
+      noteChange(true);
+      renderSheet();
+    }
+
+    function insertAggregateFn(fnName) {
+      const fn = String(fnName || "SUM").toUpperCase();
+      const n = normSel(sel);
+      if (n.r1 === n.r2 && n.c1 === n.c2) {
+        const r = n.r1;
+        const c = n.c1;
+        let top = r - 1;
+        while (top >= 0) {
+          const v = cellAt(top, c).v.trim();
+          if (v === "" || (!/^[=]/.test(v) && isNaN(Number(v)))) break;
+          top -= 1;
+        }
+        top += 1;
+        if (top < r) {
+          cellAt(r, c).v = "=" + fn + "(" + addr(top, c) + ":" + addr(r - 1, c) + ")";
+          noteChange(true);
+          renderSheet();
+          syncFormulaFromActive();
+          return;
+        }
+        // No contiguous block — start formula and let user drag a range
+        startFormulaFn(fn);
+        return;
+      }
+      const targetR = n.r2 + 1;
+      const targetC = n.c2;
+      cellAt(targetR, targetC).v =
+        "=" + fn + "(" + addr(n.r1, n.c1) + ":" + addr(n.r2, n.c2) + ")";
+      setSelection(targetR, targetC);
+      noteChange(true);
+      renderSheet();
+      syncFormulaFromActive();
+    }
+
+    function startFormulaFn(fnName, suffix) {
+      const a = activeCorner();
+      editCell = { r: a.r, c: a.c };
+      formula.value = "=" + String(fnName || "SUM").toUpperCase() + "(" + (suffix || "");
+      editing = true;
+      formulaEditActive = true;
+      formulaPointing = false;
+      pointToken = null;
+      mirrorFormulaToEditCell();
+      formula.focus();
+      try {
+        formula.setSelectionRange(formula.value.length, formula.value.length);
+      } catch (_e) {}
+    }
+
+    function autoSum() {
+      insertAggregateFn("SUM");
+    }
+
+    function mergeCenter() {
+      const n = normSel(sel);
+      const keep = cellAt(n.r1, n.c1);
+      for (let r = n.r1; r <= n.r2; r += 1) {
+        for (let c = n.c1; c <= n.c2; c += 1) {
+          const cell = cellAt(r, c);
+          if (r !== n.r1 || c !== n.c1) {
+            if (!keep.v && cell.v) keep.v = cell.v;
+            cell.v = "";
+          }
+          cell.s.align = "center";
+          cell.s.valign = "center";
+        }
+      }
+      noteChange(true);
+      renderSheet();
+    }
+
+    function findInSheet() {
+      const q = window.prompt("Find what:", findQuery || "");
+      if (q == null || q === "") return;
+      findQuery = q;
+      const rows = sheets[active];
+      const start = activeCorner();
+      const totalR = rows.length;
+      const totalC = rows[0].length;
+      for (let step = 1; step <= totalR * totalC; step += 1) {
+        const idx = (start.r * totalC + start.c + step) % (totalR * totalC);
+        const r = Math.floor(idx / totalC);
+        const c = idx % totalC;
+        if (String(cellAt(r, c).v).toLowerCase().indexOf(q.toLowerCase()) >= 0) {
+          setSelection(r, c);
+          const td = table.querySelector(
+            'td[data-r="' + r + '"][data-c="' + c + '"]'
+          );
+          if (td && td.scrollIntoView) td.scrollIntoView({ block: "nearest", inline: "nearest" });
+          return;
+        }
+      }
+      window.alert("Not found.");
+    }
+
+    function ribGroup(title, rows) {
+      const g = el("div", "oe-excel-group");
+      const tools = el("div", "oe-excel-tools");
+      (rows || []).forEach(function (rowNodes) {
+        const row = el("div", "oe-excel-row");
+        (rowNodes || []).forEach(function (n) {
+          if (n) row.appendChild(n);
+        });
+        tools.appendChild(row);
+      });
+      g.appendChild(tools);
+      g.appendChild(el("div", "oe-excel-label", title));
+      return g;
+    }
+
+    function ribBtn(label, title, onClick, className) {
+      const b = el("button", "oe-excel-btn" + (className ? " " + className : ""));
+      b.type = "button";
+      if (label && label.indexOf("<") >= 0) b.innerHTML = label;
+      else b.textContent = label;
+      if (title) b.title = title;
+      b.addEventListener("click", function (e) {
+        e.preventDefault();
+        onClick();
+      });
+      return b;
+    }
+
+    function ribSelect(options, onChange, value, className) {
+      const s = el("select", "oe-excel-select" + (className ? " " + className : ""));
+      options.forEach(function (opt) {
+        const o = el("option");
+        o.value = opt.value;
+        o.textContent = opt.label;
+        if (String(opt.value) === String(value)) o.selected = true;
+        s.appendChild(o);
+      });
+      s.addEventListener("change", function () {
+        onChange(s.value);
+      });
+      return s;
+    }
+
+    function ribColor(title, shortLabel, onPick, defaultHex) {
+      const wrap = el("label", "oe-excel-color");
+      wrap.title = title;
+      const input = el("input");
+      input.type = "color";
+      input.value = defaultHex || "#000000";
+      const swatch = el("span", "oe-excel-color-swatch");
+      swatch.style.background = input.value;
+      const text = el("span", "oe-excel-color-text", shortLabel || title);
+      input.addEventListener("input", function () {
+        swatch.style.background = input.value;
+        onPick(input.value.replace(/^#/, "").toUpperCase());
+      });
+      wrap.appendChild(input);
+      wrap.appendChild(swatch);
+      wrap.appendChild(text);
+      return wrap;
+    }
+
+    function ribStack(nodes) {
+      const stack = el("div", "oe-excel-stack");
+      nodes.forEach(function (n) {
+        if (n) stack.appendChild(n);
+      });
+      return stack;
+    }
+
+    // Build Home ribbon — 2-row groups like Excel
+    const pasteBtn = ribBtn(
+      "Paste",
+      "Paste (Ctrl+V)",
+      function () {
+        pasteClipboard();
+      },
+      "oe-excel-btn-lg"
+    );
+    const cutCopy = ribStack([
+      ribBtn("Cut", "Cut (Ctrl+X)", function () {
+        copySelection(true);
+      }),
+      ribBtn("Copy", "Copy (Ctrl+C)", function () {
+        copySelection(false);
+      }),
+    ]);
+    homeRibbon.appendChild(ribGroup("Clipboard", [[pasteBtn, cutCopy]]));
+    homeRibbon.appendChild(el("div", "oe-excel-sep"));
+
+    homeRibbon.appendChild(
+      ribGroup("Font", [
+        [
+          ribSelect(
+            [
+              { value: "Calibri", label: "Calibri" },
+              { value: "Arial", label: "Arial" },
+              { value: "Times New Roman", label: "Times New Roman" },
+              { value: "Consolas", label: "Consolas" },
+              { value: "Georgia", label: "Georgia" },
+            ],
+            function (v) {
+              applyStylePatch({ font: v });
+            },
+            "Calibri",
+            "oe-excel-select-font"
+          ),
+          ribSelect(
+            [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32].map(function (n) {
+              return { value: String(n), label: String(n) };
+            }),
+            function (v) {
+              applyStylePatch({ size: Number(v) });
+            },
+            "11",
+            "oe-excel-select-size"
+          ),
+        ],
+        [
+          ribBtn("B", "Bold (Ctrl+B)", function () {
+            toggleStyleFlag("bold");
+          }, "oe-excel-bold oe-excel-btn-sq"),
+          ribBtn("I", "Italic (Ctrl+I)", function () {
+            toggleStyleFlag("italic");
+          }, "oe-excel-italic oe-excel-btn-sq"),
+          ribBtn("U", "Underline (Ctrl+U)", function () {
+            toggleStyleFlag("underline");
+          }, "oe-excel-underline oe-excel-btn-sq"),
+          ribColor("Font Color", "A", function (hex) {
+            applyStylePatch({ color: hex });
+          }, "#000000"),
+          ribColor("Fill Color", "◼", function (hex) {
+            applyStylePatch({ fill: hex });
+          }, "#ffff00"),
+        ],
+      ])
+    );
+    homeRibbon.appendChild(el("div", "oe-excel-sep"));
+
+    homeRibbon.appendChild(
+      ribGroup("Alignment", [
+        [
+          ribBtn("Top", "Top Align", function () {
+            applyStylePatch({ valign: "top" });
+          }),
+          ribBtn("Mid", "Middle Align", function () {
+            applyStylePatch({ valign: "center" });
+          }),
+          ribBtn("Bot", "Bottom Align", function () {
+            applyStylePatch({ valign: "bottom" });
+          }),
+          el("div", "oe-excel-mini-sep"),
+          ribBtn("L", "Align Left", function () {
+            applyStylePatch({ align: "left" });
+          }, "oe-excel-btn-sq"),
+          ribBtn("C", "Center", function () {
+            applyStylePatch({ align: "center" });
+          }, "oe-excel-btn-sq"),
+          ribBtn("R", "Align Right", function () {
+            applyStylePatch({ align: "right" });
+          }, "oe-excel-btn-sq"),
+        ],
+        [
+          ribBtn("Wrap Text", "Wrap Text", function () {
+            toggleStyleFlag("wrap");
+          }),
+          ribBtn("Merge & Center", "Merge & Center", function () {
+            mergeCenter();
+          }),
+        ],
+      ])
+    );
+    homeRibbon.appendChild(el("div", "oe-excel-sep"));
+
+    homeRibbon.appendChild(
+      ribGroup("Number", [
+        [
+          ribSelect(
+            [
+              { value: "General", label: "General" },
+              { value: "0", label: "Number" },
+              { value: "0.00", label: "Number (2)" },
+              { value: "#,##0.00", label: "Comma" },
+              { value: "$#,##0.00", label: "Currency" },
+              { value: "0%", label: "Percent" },
+            ],
+            function (v) {
+              if (v === "General") applyStylePatch({ numFmt: false });
+              else applyStylePatch({ numFmt: v });
+            },
+            "General",
+            "oe-excel-select-num"
+          ),
+        ],
+        [
+          ribBtn("%", "Percent Style", function () {
+            applyStylePatch({ numFmt: "0%" });
+          }, "oe-excel-btn-sq"),
+          ribBtn(",", "Comma Style", function () {
+            applyStylePatch({ numFmt: "#,##0.00" });
+          }, "oe-excel-btn-sq"),
+          ribBtn(".0↑", "Increase Decimal", function () {
+            applyStylePatch({ numFmt: "0.00" });
+          }, "oe-excel-btn-sq"),
+          ribBtn(".0↓", "Decrease Decimal", function () {
+            applyStylePatch({ numFmt: "0" });
+          }, "oe-excel-btn-sq"),
+        ],
+      ])
+    );
+    homeRibbon.appendChild(el("div", "oe-excel-sep"));
+
+    homeRibbon.appendChild(
+      ribGroup("Styles", [
+        [
+          ribBtn("Good", "Good", function () {
+            applyStylePatch({ fill: "C6EFCE", color: "006100" });
+          }, "oe-excel-style-good"),
+          ribBtn("Bad", "Bad", function () {
+            applyStylePatch({ fill: "FFC7CE", color: "9C0006" });
+          }, "oe-excel-style-bad"),
+          ribBtn("Neutral", "Neutral", function () {
+            applyStylePatch({ fill: "FFEB9C", color: "9C5700" });
+          }, "oe-excel-style-neutral"),
+        ],
+      ])
+    );
+    homeRibbon.appendChild(el("div", "oe-excel-sep"));
+
+    homeRibbon.appendChild(
+      ribGroup("Cells", [
+        [
+          ribBtn("+ Row", "Insert row above", function () {
+            insertRows(true);
+          }),
+          ribBtn("+ Col", "Insert column left", function () {
+            insertCols(true);
+          }),
+        ],
+        [
+          ribBtn("− Row", "Delete selected rows", function () {
+            deleteRows();
+          }),
+          ribBtn("− Col", "Delete selected columns", function () {
+            deleteCols();
+          }),
+        ],
+      ])
+    );
+    homeRibbon.appendChild(el("div", "oe-excel-sep"));
+
+    homeRibbon.appendChild(
+      ribGroup("Editing", [
+        [
+          ribMenu(
+            "∑ AutoSum",
+            "AutoSum",
+            ["SUM", "AVERAGE", "COUNT", "MAX", "MIN"].map(function (fn) {
+              return {
+                label: fn,
+                onClick: function () {
+                  rememberFn(fn);
+                  insertAggregateFn(fn);
+                },
+              };
+            }).concat([
+              "-",
+              {
+                label: "More Functions…",
+                onClick: function () {
+                  switchRibbonTab("Formulas");
+                  openInsertFunction("Statistical");
+                },
+              },
+            ]),
+            "oe-excel-btn-lg"
+          ),
+          ribStack([
+            ribBtn("Find", "Find (Ctrl+F)", function () {
+              findInSheet();
+            }),
+            ribBtn("Clear", "Clear contents", function () {
+              clearContents();
+            }),
+          ]),
+        ],
+        [
+          ribBtn("Undo", "Undo (Ctrl+Z)", function () {
+            if (history) history.undo();
+          }),
+          ribBtn("Redo", "Redo (Ctrl+Y)", function () {
+            if (history) history.redo();
+          }),
+          ribBtn("Clear All", "Clear formats + values", function () {
+            clearAll();
+          }),
+          ribBtn("fx Formulas", "Open Formulas tab", function () {
+            switchRibbonTab("Formulas");
+          }),
+        ],
+      ])
+    );
+
+    /* ---------- Formulas tab helpers + ribbon ---------- */
+    function closeOpenPopup() {
+      if (openPopup) {
+        openPopup.hidden = true;
+        openPopup = null;
+      }
+    }
+
+    function rememberFn(name) {
+      const key = String(name || "").toUpperCase();
+      if (!key) return;
+      recentFns = [key].concat(
+        recentFns.filter(function (n) {
+          return n !== key;
+        })
+      ).slice(0, 12);
+      try {
+        localStorage.setItem("oe-xlsx-recent-fns", JSON.stringify(recentFns));
+      } catch (_e) {}
+    }
+
+    function applyPickedFn(name) {
+      const v = String(name || "").toUpperCase();
+      if (!v) return;
+      rememberFn(v);
+      const aggregate = {
+        SUM: 1,
+        AVERAGE: 1,
+        COUNT: 1,
+        COUNTA: 1,
+        COUNTBLANK: 1,
+        MIN: 1,
+        MAX: 1,
+        MEDIAN: 1,
+        MODE: 1,
+        PRODUCT: 1,
+        SUMSQ: 1,
+        STDEV: 1,
+        STDEVP: 1,
+        VAR: 1,
+        VARP: 1,
+      };
+      const noArg = {
+        PI: 1,
+        RAND: 1,
+        TODAY: 1,
+        NOW: 1,
+        TRUE: 1,
+        FALSE: 1,
+        NA: 1,
+      };
+      if (aggregate[v]) insertAggregateFn(v);
+      else if (noArg[v]) {
+        const a = activeCorner();
+        editCell = { r: a.r, c: a.c };
+        cellAt(a.r, a.c).v = "=" + v + "()";
+        disarmFormulaEdit();
+        noteChange(true);
+        renderSheet();
+        syncFormulaFromActive();
+      } else startFormulaFn(v, "");
+    }
+
+    function openInsertFunction(category) {
+      if (!window.ExcelFormulasLib || !window.ExcelFormulasLib.openInsertDialog) {
+        window.alert("Formula library failed to load. Refresh the page.");
+        return;
+      }
+      window.ExcelFormulasLib.openInsertDialog({
+        recent: recentFns,
+        category: category || "Most Recently Used",
+        onInsert: applyPickedFn,
+      });
+    }
+
+    function ribMenu(label, title, items, className) {
+      const wrap = el("div", "oe-excel-menuwrap");
+      const hasHtml = label && String(label).indexOf("<") >= 0;
+      const b = ribBtn(
+        hasHtml ? label + '<span class="oe-dd-caret">▾</span>' : label + " ▾",
+        title,
+        function () {
+          const willOpen = menu.hidden;
+          closeOpenPopup();
+          if (willOpen) {
+            menu.hidden = false;
+            openPopup = menu;
+          }
+        },
+        className
+      );
+      const menu = el("div", "oe-excel-popup");
+      menu.hidden = true;
+      (items || []).forEach(function (item) {
+        if (!item || item === "-") {
+          menu.appendChild(el("div", "oe-excel-popup-sep"));
+          return;
+        }
+        const it = el("button", "oe-excel-popup-item", item.label);
+        it.type = "button";
+        if (item.title) it.title = item.title;
+        it.addEventListener("click", function (e) {
+          e.preventDefault();
+          closeOpenPopup();
+          if (typeof item.onClick === "function") item.onClick();
+        });
+        menu.appendChild(it);
+      });
+      wrap.appendChild(b);
+      wrap.appendChild(menu);
+      return wrap;
+    }
+
+    function categoryMenu(label, category, iconClass) {
+      const lib = window.ExcelFormulasLib;
+      let list = [];
+      if (category === "Most Recently Used") {
+        const names =
+          recentFns.length > 0
+            ? recentFns
+            : ["SUM", "AVERAGE", "IF", "VLOOKUP", "COUNT", "MAX", "MIN"];
+        list = names
+          .map(function (n) {
+            return lib && lib.findFn ? lib.findFn(n) : { name: n, syntax: n + "(…)", description: n };
+          })
+          .filter(Boolean);
+      } else {
+        list = lib ? lib.byCategory(category) : [];
+      }
+      const items = list.slice(0, 40).map(function (f) {
+        return {
+          label: f.name,
+          title: (f.syntax || f.name) + " — " + (f.description || ""),
+          onClick: function () {
+            applyPickedFn(f.name);
+          },
+        };
+      });
+      items.push("-");
+      items.push({
+        label: "Insert Function…",
+        onClick: function () {
+          openInsertFunction(category);
+        },
+      });
+      return ribMenu(label, category + " functions", items, iconClass || "");
+    }
+
+    function expandRangeToken(token) {
+      const part = String(token || "").trim().replace(/\$/g, "");
+      const rm = /^([A-Za-z]+\d+)\s*:\s*([A-Za-z]+\d+)$/i.exec(part);
+      const cells = [];
+      if (rm) {
+        const a = parseAddr(rm[1]);
+        const b = parseAddr(rm[2]);
+        if (!a || !b) return cells;
+        const r1 = Math.min(a.r, b.r);
+        const r2 = Math.max(a.r, b.r);
+        const c1 = Math.min(a.c, b.c);
+        const c2 = Math.max(a.c, b.c);
+        for (let r = r1; r <= r2; r += 1) {
+          for (let c = c1; c <= c2; c += 1) cells.push({ r: r, c: c });
+        }
+        return cells;
+      }
+      const one = parseAddr(part);
+      if (one) cells.push(one);
+      return cells;
+    }
+
+    function clearAuditMarks() {
+      table.querySelectorAll(".is-precedent, .is-dependent, .is-error-cell").forEach(function (node) {
+        node.classList.remove("is-precedent", "is-dependent", "is-error-cell");
+      });
+    }
+
+    function refsInFormula(raw) {
+      const text = String(raw || "");
+      const out = [];
+      const re = /\$?[A-Za-z]{1,3}\$?\d+(?:\s*:\s*\$?[A-Za-z]{1,3}\$?\d+)?/g;
+      let m;
+      while ((m = re.exec(text))) {
+        expandRangeToken(m[0]).forEach(function (p) {
+          out.push(p);
+        });
+      }
+      return out;
+    }
+
+    function markCells(points, className) {
+      (points || []).forEach(function (p) {
+        const td = table.querySelector('td[data-r="' + p.r + '"][data-c="' + p.c + '"]');
+        if (td) td.classList.add(className);
+      });
+    }
+
+    function tracePrecedents() {
+      clearAuditMarks();
+      const a = activeCorner();
+      const raw = cellAt(a.r, a.c).v;
+      if (!/^\s*=/.test(raw || "")) {
+        window.alert("Active cell does not contain a formula.");
+        return;
+      }
+      markCells(refsInFormula(raw), "is-precedent");
+    }
+
+    function traceDependents() {
+      clearAuditMarks();
+      const a = activeCorner();
+      const target = addr(a.r, a.c);
+      const hits = [];
+      const rows = sheets[active] || [];
+      rows.forEach(function (row, r) {
+        (row || []).forEach(function (raw, c) {
+          const cell = normalizeSheetCell(raw);
+          const v = String(cell.v || "");
+          if (!/^\s*=/.test(v)) return;
+          if (new RegExp("\\b" + target + "\\b", "i").test(v.replace(/\$/g, ""))) {
+            hits.push({ r: r, c: c });
+          }
+        });
+      });
+      if (!hits.length) {
+        window.alert("No formulas depend on " + target + ".");
+        return;
+      }
+      markCells(hits, "is-dependent");
+    }
+
+    function errorCheckSheet() {
+      clearAuditMarks();
+      const errs = [];
+      const rows = sheets[active] || [];
+      rows.forEach(function (row, r) {
+        (row || []).forEach(function (raw, c) {
+          const cell = normalizeSheetCell(raw);
+          const v = String(cell.v || "");
+          if (!/^\s*=/.test(v)) return;
+          const out = evalFormulaValue(v, {});
+          if (
+            out === "#NAME?" ||
+            out === "#VALUE!" ||
+            out === "#N/A" ||
+            out === "#REF!" ||
+            out === "#DIV/0!" ||
+            (typeof out === "number" && isNaN(out))
+          ) {
+            errs.push({ r: r, c: c, err: out });
+          }
+        });
+      });
+      markCells(errs, "is-error-cell");
+      if (!errs.length) window.alert("No formula errors found on this sheet.");
+      else window.alert("Found " + errs.length + " formula error(s). Highlighted in red.");
+    }
+
+    function evaluateFormulaDialog() {
+      const a = activeCorner();
+      const raw = String(cellAt(a.r, a.c).v || "");
+      if (!/^\s*=/.test(raw)) {
+        window.alert("Select a cell with a formula.");
+        return;
+      }
+      const result = evalFormulaValue(raw, {});
+      window.alert(addr(a.r, a.c) + "\n" + raw + "\n\nResult: " + result);
+    }
+
+    function defineNameFromSelection() {
+      const n = normSel(sel);
+      const def = rangeRef(n);
+      const suggested = "Name" + (Object.keys(namedRanges).length + 1);
+      const name = window.prompt("Define Name for " + def + ":", suggested);
+      if (!name) return;
+      const key = String(name).trim().replace(/\s+/g, "_");
+      if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(key)) {
+        window.alert("Invalid name. Use letters, numbers, underscore.");
+        return;
+      }
+      namedRanges[key] = def;
+      noteChange(true);
+      window.alert("Defined " + key + " = " + def);
+    }
+
+    function openNameManager() {
+      const keys = Object.keys(namedRanges);
+      if (!keys.length) {
+        window.alert("No defined names yet. Use Define Name or Create from Selection.");
+        return;
+      }
+      const lines = keys.map(function (k) {
+        return k + " = " + namedRanges[k];
+      });
+      const action = window.prompt(
+        "Named ranges:\n" + lines.join("\n") + "\n\nType a name to delete, or Cancel:",
+        ""
+      );
+      if (action == null || action === "") return;
+      if (namedRanges[action]) {
+        delete namedRanges[action];
+        noteChange(true);
+      }
+    }
+
+    function useNameInFormula() {
+      const keys = Object.keys(namedRanges);
+      if (!keys.length) {
+        window.alert("No defined names. Create one first.");
+        return;
+      }
+      const name = window.prompt("Insert name into formula:\n" + keys.join(", "), keys[0]);
+      if (!name || !namedRanges[name]) return;
+      const a = activeCorner();
+      editCell = { r: a.r, c: a.c };
+      const cur = String(formula.value || cellAt(a.r, a.c).v || "");
+      if (/^\s*=/.test(cur)) {
+        formula.value = cur + namedRanges[name];
+      } else {
+        formula.value = "=" + namedRanges[name];
+      }
+      armFormulaEdit();
+      mirrorFormulaToEditCell();
+      formula.focus();
+    }
+
+    function toggleWatchWindow() {
+      let pane = ui.wrap.querySelector(".oe-watch-window");
+      if (pane) {
+        pane.remove();
+        return;
+      }
+      pane = el("div", "oe-watch-window");
+      const head = el("header", "", "");
+      head.appendChild(el("strong", "", "Watch Window"));
+      const addBtn = ribBtn("+ Add", "Watch active cell", function () {
+        const a = activeCorner();
+        const key = addr(a.r, a.c);
+        if (
+          watchList.some(function (w) {
+            return w.addr === key && w.sheet === active;
+          })
+        ) {
+          return;
+        }
+        watchList.push({ sheet: active, addr: key, r: a.r, c: a.c });
+        refreshWatch();
+      });
+      const closeBtn = ribBtn("×", "Close", function () {
+        pane.remove();
+      });
+      head.appendChild(addBtn);
+      head.appendChild(closeBtn);
+      const list = el("div", "oe-watch-list");
+      pane.appendChild(head);
+      pane.appendChild(list);
+      ui.wrap.appendChild(pane);
+
+      function refreshWatch() {
+        list.innerHTML = "";
+        if (!watchList.length) {
+          list.appendChild(el("p", "muted", "No cells watched. Select a cell and click + Add."));
+          return;
+        }
+        watchList.forEach(function (w, idx) {
+          const row = el("div", "oe-watch-row");
+          const val =
+            w.sheet === active
+              ? displayForCell(cellAt(w.r, w.c), w.r, w.c)
+              : "(other sheet)";
+          row.appendChild(el("span", "", w.sheet + "!" + w.addr));
+          row.appendChild(el("strong", "", String(val)));
+          const rm = el("button", "oe-excel-btn", "×");
+          rm.type = "button";
+          rm.addEventListener("click", function () {
+            watchList.splice(idx, 1);
+            refreshWatch();
+          });
+          row.appendChild(rm);
+          list.appendChild(row);
+        });
+      }
+      pane._refresh = refreshWatch;
+      refreshWatch();
+    }
+
+    function refreshWatchIfOpen() {
+      const pane = ui.wrap.querySelector(".oe-watch-window");
+      if (pane && typeof pane._refresh === "function") pane._refresh();
+    }
+
+    function calculateNow() {
+      renderSheet();
+      refreshWatchIfOpen();
+    }
+
+    function categoryChip(label, category, icon) {
+      return categoryMenu(
+        '<span class="oe-cat-ico">' +
+          icon +
+          '</span><span class="oe-cat-text">' +
+          label +
+          "</span>",
+        category,
+        "oe-excel-cat-btn"
+      );
+    }
+
+    // Build Formulas ribbon — Excel-like groups
+    const fxInsertLarge = ribBtn(
+      '<span class="oe-fx-lg">fx</span><span>Insert<br>Function</span>',
+      "Insert Function",
+      function () {
+        openInsertFunction("Most Recently Used");
+      },
+      "oe-excel-btn-lg oe-excel-insert-fx"
+    );
+    const autoSumMenu = ribMenu(
+      '<span class="oe-autosum-ico">∑</span><span>AutoSum</span>',
+      "AutoSum",
+      (window.ExcelFormulasLib ? window.ExcelFormulasLib.AUTOSUM_FUNCS : ["SUM"]).map(
+        function (fn) {
+          return {
+            label: fn,
+            onClick: function () {
+              rememberFn(fn);
+              insertAggregateFn(fn);
+            },
+          };
+        }
+      ).concat([
+        "-",
+        {
+          label: "More Functions…",
+          onClick: function () {
+            openInsertFunction("Statistical");
+          },
+        },
+      ]),
+      "oe-excel-btn-lg oe-excel-autosum-btn"
+    );
+    const libGrid = el("div", "oe-excel-lib-grid");
+    [
+      categoryChip("Recently Used", "Most Recently Used", "★"),
+      categoryChip("Financial", "Financial", "$"),
+      categoryChip("Logical", "Logical", "?"),
+      categoryChip("Text", "Text", "A"),
+      categoryChip("Date & Time", "Date & Time", "D/T"),
+      categoryChip("Lookup & Reference", "Lookup & Reference", "↦"),
+      categoryChip("Math & Trig", "Math & Trig", "θ"),
+      ribMenu(
+        '<span class="oe-cat-ico">⋯</span><span class="oe-cat-text">More Functions</span>',
+        "More Functions",
+        [
+          {
+            label: "Statistical",
+            onClick: function () {
+              openInsertFunction("Statistical");
+            },
+          },
+          {
+            label: "Information",
+            onClick: function () {
+              openInsertFunction("Information");
+            },
+          },
+          {
+            label: "Engineering",
+            onClick: function () {
+              openInsertFunction("Engineering");
+            },
+          },
+          "-",
+          {
+            label: "Insert Function…",
+            onClick: function () {
+              openInsertFunction("All");
+            },
+          },
+        ],
+        "oe-excel-cat-btn"
+      ),
+    ].forEach(function (node) {
+      libGrid.appendChild(node);
+    });
+
+    formulasRibbon.appendChild(
+      ribGroup("Function Library", [[fxInsertLarge, autoSumMenu, libGrid]])
+    );
+    formulasRibbon.appendChild(el("div", "oe-excel-sep"));
+    formulasRibbon.appendChild(
+      ribGroup("Defined Names", [
+        [
+          ribBtn("Name<br>Manager", "Name Manager", openNameManager, "oe-excel-btn-lg"),
+          ribStack([
+            ribMenu("Define Name", "Define Name", [
+              { label: "Define Name…", onClick: defineNameFromSelection },
+            ]),
+            ribMenu("Use in Formula", "Use in Formula", [
+              { label: "Paste Names…", onClick: useNameInFormula },
+            ]),
+            ribBtn("Create from Selection", "Create from Selection", defineNameFromSelection),
+          ]),
+        ],
+      ])
+    );
+    formulasRibbon.appendChild(el("div", "oe-excel-sep"));
+    formulasRibbon.appendChild(
+      ribGroup("Formula Auditing", [
+        [
+          ribStack([
+            ribBtn("Trace Precedents", "Trace Precedents", tracePrecedents),
+            ribBtn("Trace Dependents", "Trace Dependents", traceDependents),
+            ribMenu("Remove Arrows", "Remove Arrows", [
+              { label: "Remove Arrows", onClick: clearAuditMarks },
+            ]),
+          ]),
+          ribStack([
+            ribBtn("Show Formulas", "Show Formulas", function () {
+              showFormulas = !showFormulas;
+              renderSheet();
+            }),
+            ribMenu("Error Checking", "Error Checking", [
+              { label: "Error Checking", onClick: errorCheckSheet },
+            ]),
+            ribBtn("Evaluate Formula", "Evaluate Formula", evaluateFormulaDialog),
+          ]),
+        ],
+      ])
+    );
+    formulasRibbon.appendChild(el("div", "oe-excel-sep"));
+    formulasRibbon.appendChild(
+      ribGroup("Watch Window", [
+        [ribBtn("Watch<br>Window", "Watch Window", toggleWatchWindow, "oe-excel-btn-lg")],
+      ])
+    );
+    formulasRibbon.appendChild(el("div", "oe-excel-sep"));
+    formulasRibbon.appendChild(
+      ribGroup("Calculation", [
+        [
+          ribMenu(
+            "Calculation<br>Options",
+            "Calculation Options",
+            [
+              {
+                label: "Automatic",
+                onClick: function () {
+                  calcMode = "auto";
+                },
+              },
+              {
+                label: "Manual",
+                onClick: function () {
+                  calcMode = "manual";
+                },
+              },
+            ],
+            "oe-excel-btn-lg oe-excel-calc-opts"
+          ),
+          ribStack([
+            ribBtn("Calculate Now", "Calculate Now (F9)", calculateNow),
+            ribBtn("Calculate Sheet", "Calculate Sheet", calculateNow),
+          ]),
+        ],
+      ])
+    );
+
+    fxInsertBtn.addEventListener("click", function () {
+      openInsertFunction("Most Recently Used");
+    });
+    function onPopupDocMouseDown(e) {
+      if (!openPopup) return;
+      if (openPopup.parentNode && openPopup.parentNode.contains(e.target)) return;
+      closeOpenPopup();
+    }
+    document.addEventListener("mousedown", onPopupDocMouseDown);
+    switchRibbonTab("Home");
+
+    function cellFromEventTarget(target) {
+      const td = target && target.closest ? target.closest("td") : null;
+      if (!td || !table.contains(td)) return null;
+      return { td: td, r: Number(td.dataset.r), c: Number(td.dataset.c) };
+    }
+
+    function onPointerDown(evt) {
+      const hit = cellFromEventTarget(evt.target);
+      if (!hit) return;
+      if (evt.pointerType === "mouse" && evt.button != null && evt.button !== 0) return;
+
+      // Formula pointing: type =SUM( then click/drag cells → insert live range
+      const formulaText = String(formula.value || "");
+      const wantPoint =
+        (formulaEditActive || editing || document.activeElement === formula) &&
+        /^\s*=/.test(formulaText);
+
+      if (wantPoint) {
+        editing = true;
+        formulaEditActive = true;
+        formulaPointing = true;
+        selecting = true;
+        pointToken = null;
+        // Keep editCell locked to the formula cell
+        if (editCell.r == null) editCell = { r: sel.r2, c: sel.c2 };
+        anchor = { r: hit.r, c: hit.c };
+        setSelection(hit.r, hit.c, hit.r, hit.c, { skipFormulaSync: true });
+        applyPointRange(sel);
+        try {
+          wrap.setPointerCapture(evt.pointerId);
+        } catch (_e) {}
+        evt.preventDefault();
+        evt.stopPropagation();
+        return;
+      }
+
+      disarmFormulaEdit();
+      selecting = true;
+      anchor = { r: hit.r, c: hit.c };
+      if (evt.shiftKey) {
+        setSelection(anchor.r, anchor.c, hit.r, hit.c);
+      } else {
+        setSelection(hit.r, hit.c, hit.r, hit.c);
+      }
+      try {
+        wrap.setPointerCapture(evt.pointerId);
+      } catch (_e) {}
+      evt.preventDefault();
+    }
+
+    function onPointerMove(evt) {
+      if (!selecting) return;
+      let hit = cellFromEventTarget(evt.target);
+      if (!hit) {
+        const elAt = document.elementFromPoint(evt.clientX, evt.clientY);
+        hit = cellFromEventTarget(elAt);
+      }
+      if (!hit) return;
+      const pointing = formulaPointing || isFormulaMode();
+      setSelection(anchor.r, anchor.c, hit.r, hit.c, {
+        skipFormulaSync: pointing,
+      });
+      if (pointing) applyPointRange(sel);
+    }
+
+    function onPointerUp() {
+      selecting = false;
+      if (formulaPointing || formulaEditActive) {
+        window.setTimeout(function () {
+          try {
+            formula.focus();
+            if (pointToken) {
+              formula.setSelectionRange(pointToken.end, pointToken.end);
+            }
+          } catch (_e) {}
+        }, 0);
+      }
+    }
+
+    wrap.addEventListener("pointerdown", onPointerDown, true);
+    wrap.addEventListener("pointermove", onPointerMove);
+    wrap.addEventListener("pointerup", onPointerUp);
+    wrap.addEventListener("pointercancel", onPointerUp);
+
+    table.addEventListener("dblclick", function (evt) {
+      const hit = cellFromEventTarget(evt.target);
+      if (!hit) return;
+      setSelection(hit.r, hit.c);
+      beginEdit();
+    });
+
+    // Context menu retained / enhanced
     function hideSheetMenu() {
       document.querySelectorAll(".oe-table-menu").forEach(function (n) {
         n.remove();
       });
     }
 
-    function sheetMenu(x, y, r, c) {
+    table.addEventListener("contextmenu", function (evt) {
+      const hit = cellFromEventTarget(evt.target);
+      if (!hit) return;
+      evt.preventDefault();
+      const n = normSel(sel);
+      const inside =
+        hit.r >= n.r1 && hit.r <= n.r2 && hit.c >= n.c1 && hit.c <= n.c2;
+      if (!inside) setSelection(hit.r, hit.c);
       hideSheetMenu();
       const menu = el("div", "oe-shape-menu oe-table-menu");
-      const items = [
-        {
-          label: "Insert row above",
-          action: function () {
-            const rows = sheets[active];
-            const width = (rows[0] && rows[0].length) || 1;
-            const blank = [];
-            for (let i = 0; i < width; i += 1) blank.push("");
-            rows.splice(r, 0, blank);
-            noteChange(true);
-            renderSheet();
-          },
-        },
-        {
-          label: "Insert row below",
-          action: function () {
-            const rows = sheets[active];
-            const width = (rows[0] && rows[0].length) || 1;
-            const blank = [];
-            for (let i = 0; i < width; i += 1) blank.push("");
-            rows.splice(r + 1, 0, blank);
-            noteChange(true);
-            renderSheet();
-          },
-        },
-        {
-          label: "Delete row",
-          action: function () {
-            const rows = sheets[active];
-            if (rows.length <= 1) return;
-            rows.splice(r, 1);
-            selectedCell = null;
-            formula.value = "";
-            noteChange(true);
-            renderSheet();
-          },
-        },
+      [
+        { label: "Cut", action: function () { copySelection(true); } },
+        { label: "Copy", action: function () { copySelection(false); } },
+        { label: "Paste", action: function () { pasteClipboard(); } },
         { sep: true },
-        {
-          label: "Insert column left",
-          action: function () {
-            sheets[active].forEach(function (row) {
-              row.splice(c, 0, "");
-            });
-            noteChange(true);
-            renderSheet();
-          },
-        },
-        {
-          label: "Insert column right",
-          action: function () {
-            sheets[active].forEach(function (row) {
-              row.splice(c + 1, 0, "");
-            });
-            noteChange(true);
-            renderSheet();
-          },
-        },
-        {
-          label: "Delete column",
-          action: function () {
-            const rows = sheets[active];
-            if (!rows[0] || rows[0].length <= 1) return;
-            rows.forEach(function (row) {
-              row.splice(c, 1);
-            });
-            selectedCell = null;
-            formula.value = "";
-            noteChange(true);
-            renderSheet();
-          },
-        },
+        { label: "Insert row above", action: function () { insertRows(true); } },
+        { label: "Insert column left", action: function () { insertCols(true); } },
+        { label: "Delete row", action: function () { deleteRows(); } },
+        { label: "Delete column", action: function () { deleteCols(); } },
         { sep: true },
-        {
-          label: "Clear cell",
-          action: function () {
-            sheets[active][r][c] = "";
-            noteChange(true);
-            renderSheet();
-          },
-        },
-      ];
-      items.forEach(function (item) {
+        { label: "Clear contents", action: function () { clearContents(); } },
+        { label: "Clear all", action: function () { clearAll(); } },
+      ].forEach(function (item) {
         if (item.sep) {
           menu.appendChild(el("div", "oe-menu-sep"));
           return;
@@ -3769,45 +6755,258 @@
       });
       document.body.appendChild(menu);
       const rect = menu.getBoundingClientRect();
-      menu.style.left = Math.min(x, window.innerWidth - rect.width - 8) + "px";
-      menu.style.top = Math.min(y, window.innerHeight - rect.height - 8) + "px";
-    }
-
-    table.addEventListener("contextmenu", function (evt) {
-      const td = evt.target.closest("td");
-      if (!td || !table.contains(td)) return;
-      evt.preventDefault();
-      sheetMenu(evt.clientX, evt.clientY, Number(td.dataset.r), Number(td.dataset.c));
+      menu.style.left = Math.min(evt.clientX, window.innerWidth - rect.width - 8) + "px";
+      menu.style.top = Math.min(evt.clientY, window.innerHeight - rect.height - 8) + "px";
     });
     document.addEventListener("mousedown", function (evt) {
       if (!evt.target.closest(".oe-table-menu")) hideSheetMenu();
     });
 
+    formula.addEventListener("focus", function () {
+      editing = true;
+      if (!formulaPointing) editCell = { r: sel.r2, c: sel.c2 };
+      armFormulaEdit();
+    });
     formula.addEventListener("input", function () {
-      if (!selectedCell) return;
-      selectedCell.textContent = formula.value;
-      const r = Number(selectedCell.dataset.r);
-      const c = Number(selectedCell.dataset.c);
-      sheets[active][r][c] = formula.value;
-      noteChange(false);
+      editing = true;
+      formulaPointing = false;
+      pointToken = null;
+      formulaEditActive = /^\s*=/.test(String(formula.value || ""));
+      if (editCell.r == null) editCell = { r: sel.r2, c: sel.c2 };
+      mirrorFormulaToEditCell();
+    });
+    formula.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitFormula();
+        const rows = sheets[active];
+        setSelection(Math.min(editCell.r + 1, (rows.length || 1) - 1), editCell.c);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        disarmFormulaEdit();
+        syncFormulaFromActive();
+        renderSheet();
+      } else if (
+        e.key === "ArrowUp" ||
+        e.key === "ArrowDown" ||
+        e.key === "ArrowLeft" ||
+        e.key === "ArrowRight"
+      ) {
+        if (!isFormulaMode()) return;
+        const caret = formula.selectionStart;
+        const atEnd = caret === formula.value.length;
+        if (!atEnd) return;
+        e.preventDefault();
+        const a = formulaPointing ? activeCorner() : { r: editCell.r, c: editCell.c };
+        const rows = sheets[active];
+        const maxR = rows.length - 1;
+        const maxC = rows[0].length - 1;
+        const d = {
+          ArrowUp: [-1, 0],
+          ArrowDown: [1, 0],
+          ArrowLeft: [0, -1],
+          ArrowRight: [0, 1],
+        }[e.key];
+        const nr = Math.max(0, Math.min(maxR, a.r + d[0]));
+        const nc = Math.max(0, Math.min(maxC, a.c + d[1]));
+        if (!formulaPointing) {
+          formulaPointing = true;
+          pointToken = null;
+          anchor = { r: nr, c: nc };
+        }
+        if (e.shiftKey) setSelection(anchor.r, anchor.c, nr, nc, { skipFormulaSync: true });
+        else {
+          anchor = { r: nr, c: nc };
+          setSelection(nr, nc, nr, nc, { skipFormulaSync: true });
+        }
+        applyPointRange(sel);
+      } else if (e.key.length === 1 || e.key === "Backspace" || e.key === "Delete") {
+        // typing breaks the current pointed token so next click starts fresh
+        window.setTimeout(function () {
+          pointToken = null;
+          formulaEditActive = /^\s*=/.test(String(formula.value || ""));
+        }, 0);
+      }
+    });
+    fxEnter.addEventListener("click", function () {
+      commitFormula();
+    });
+    fxCancel.addEventListener("click", function () {
+      disarmFormulaEdit();
+      syncFormulaFromActive();
+      renderSheet();
     });
 
-    undoBtn.addEventListener("click", function () {
-      if (history) history.undo();
-    });
-    redoBtn.addEventListener("click", function () {
-      if (history) history.redo();
-    });
+    function onKeyDown(e) {
+      if (!ui.wrap.isConnected) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = (e.key || "").toLowerCase();
+      const tag = (e.target && e.target.tagName) || "";
+      const inFormula = e.target === formula || e.target === nameBox;
+
+      if (e.key === "F9") {
+        e.preventDefault();
+        calculateNow();
+        return;
+      }
+      if (mod && key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        if (history) history.undo();
+        return;
+      }
+      if (mod && (key === "y" || (key === "z" && e.shiftKey))) {
+        e.preventDefault();
+        if (history) history.redo();
+        return;
+      }
+      if (mod && key === "c") {
+        e.preventDefault();
+        copySelection(false);
+        return;
+      }
+      if (mod && key === "x") {
+        e.preventDefault();
+        copySelection(true);
+        return;
+      }
+      if (mod && key === "v") {
+        e.preventDefault();
+        pasteClipboard();
+        return;
+      }
+      if (mod && key === "b") {
+        e.preventDefault();
+        toggleStyleFlag("bold");
+        return;
+      }
+      if (mod && key === "i") {
+        e.preventDefault();
+        toggleStyleFlag("italic");
+        return;
+      }
+      if (mod && key === "u") {
+        e.preventDefault();
+        toggleStyleFlag("underline");
+        return;
+      }
+      if (mod && key === "f") {
+        e.preventDefault();
+        findInSheet();
+        return;
+      }
+      if (mod && key === "a") {
+        e.preventDefault();
+        const rows = sheets[active];
+        setSelection(0, 0, rows.length - 1, rows[0].length - 1);
+        return;
+      }
+      if ((mod && (key === "=" || key === "+")) || key === "=") {
+        // allow = to start formula via key handler below
+      }
+
+      if (inFormula) return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      const a = activeCorner();
+      const rows = sheets[active];
+      const maxR = rows.length - 1;
+      const maxC = rows[0].length - 1;
+
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        clearContents();
+        return;
+      }
+      if (e.key === "F2") {
+        e.preventDefault();
+        beginEdit();
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (editing) commitFormula();
+        setSelection(
+          e.shiftKey ? a.r : Math.min(a.r + 1, maxR),
+          a.c,
+          e.shiftKey ? sel.r1 : Math.min(a.r + 1, maxR),
+          e.shiftKey ? sel.c1 : a.c
+        );
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const nextC = e.shiftKey ? Math.max(0, a.c - 1) : Math.min(maxC, a.c + 1);
+        setSelection(a.r, nextC);
+        return;
+      }
+
+      const arrows = {
+        ArrowUp: [-1, 0],
+        ArrowDown: [1, 0],
+        ArrowLeft: [0, -1],
+        ArrowRight: [0, 1],
+      };
+      if (arrows[e.key]) {
+        e.preventDefault();
+        const d = arrows[e.key];
+        const nr = Math.max(0, Math.min(maxR, a.r + d[0]));
+        const nc = Math.max(0, Math.min(maxC, a.c + d[1]));
+        if (e.shiftKey) setSelection(anchor.r, anchor.c, nr, nc);
+        else {
+          anchor = { r: nr, c: nc };
+          setSelection(nr, nc);
+        }
+        return;
+      }
+
+      // Type to overwrite active cell (including "=" to start a formula)
+      if (!mod && e.key && e.key.length === 1) {
+        editCell = { r: a.r, c: a.c };
+        const cell = cellAt(a.r, a.c);
+        cell.v = e.key;
+        formula.value = cell.v;
+        editing = true;
+        formulaEditActive = e.key === "=" || /^\s*=/.test(cell.v);
+        formulaPointing = false;
+        pointToken = null;
+        noteChange(false);
+        renderSheet();
+        formula.focus();
+        try {
+          formula.setSelectionRange(formula.value.length, formula.value.length);
+        } catch (_e) {}
+        e.preventDefault();
+      }
+    }
+
+    document.addEventListener("keydown", onKeyDown);
 
     renderTabs();
     renderSheet();
-    history = createDomHistory(captureSnap, restoreSnap, 50);
+    setSelection(0, 0);
+    history = createDomHistory(captureSnap, restoreSnap, 60);
     onDirty(true);
 
     return {
-      destroy: function () {},
+      destroy: function () {
+        endResizeDrag();
+        closeOpenPopup();
+        document.removeEventListener("keydown", onKeyDown);
+        document.removeEventListener("mousedown", onPopupDocMouseDown);
+        const dlg = document.querySelector(".oe-fx-dialog-backdrop");
+        if (dlg) dlg.remove();
+        const watch = ui.wrap.querySelector(".oe-watch-window");
+        if (watch) watch.remove();
+        hideSheetMenu();
+      },
       getPayload: function () {
-        return { kind: "xlsx", sheets: sheets, active_sheet: active };
+        return {
+          kind: "xlsx",
+          sheets: sheets,
+          sheet_meta: sheetMeta,
+          named_ranges: namedRanges,
+          active_sheet: active,
+        };
       },
       undo: function () {
         if (history) history.undo();

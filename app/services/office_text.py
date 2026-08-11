@@ -6,8 +6,8 @@ from openpyxl import load_workbook
 from pptx import Presentation
 
 
-MAX_SHEET_ROWS = 200
-MAX_SHEET_COLS = 40
+MAX_SHEET_ROWS = 5000
+MAX_SHEET_COLS = 150
 
 
 def _cell_text(value) -> str:

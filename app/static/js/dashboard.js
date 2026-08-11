@@ -854,7 +854,9 @@
           '<p class="muted">' +
           (kind === "docx"
             ? "Loading exact Word preview (shapes, colors, highlights)…"
-            : "Loading preview…") +
+            : kind === "xlsx"
+              ? "Loading spreadsheet preview (cells, colors, formats)…"
+              : "Loading preview…") +
           "</p>";
         const res = await fetch(
           "/documents/" + id + "/preview-html?t=" + Date.now(),
@@ -963,21 +965,18 @@
       const summary = data.summary || { total: 0, high: 0, medium: 0, low: 0 };
 
       if (data.overlay_mode === "image" || data.overlay_mode === "pdf") {
-        // Replace preview with scan-aligned page image(s) + red boxes.
+        // Replace preview with scan-aligned page image(s) + red letter traces + findings.
         const pages = data.pages && data.pages.length ? data.pages : [{ page: 1, width: 1, height: 1 }];
         const htmlPages = pages
           .map(function (pageMeta) {
             const page = pageMeta.page || 1;
-            const pageFindings = findings.filter(function (f) {
-              return Number(f.page || 1) === Number(page);
-            });
             return (
               '<div class="scan-page-block" data-page="' +
               page +
               '">' +
               "<h4>Page " +
               page +
-              "</h4>" +
+              ' <span class="scan-trace-hint">· red = traced text</span></h4>' +
               '<div class="scan-image-wrap">' +
               '<img class="scan-base-image" src="/documents/' +
               currentPreview.id +
@@ -987,12 +986,12 @@
               Date.now() +
               '" alt="Scan page ' +
               page +
+              '" data-page="' +
+              page +
               '" data-width="' +
               (pageMeta.width || 1) +
               '" data-height="' +
               (pageMeta.height || 1) +
-              '" data-findings="' +
-              encodeURIComponent(JSON.stringify(pageFindings)) +
               '">' +
               '<div class="scan-overlay"></div>' +
               "</div></div>"
@@ -1006,15 +1005,22 @@
           "</div>" +
           '<div class="scan-results" id="scan-results" hidden></div>';
 
+        const pagesByNum = {};
+        pages.forEach(function (p) {
+          pagesByNum[String(p.page || 1)] = p;
+        });
+
         bodyEl.querySelectorAll(".scan-base-image").forEach(function (img) {
           const wrap = img.parentElement;
           const overlay = wrap.querySelector(".scan-overlay");
-          const width = Number(img.getAttribute("data-width") || 1);
-          const height = Number(img.getAttribute("data-height") || 1);
-          let pageFindings = [];
-          try {
-            pageFindings = JSON.parse(decodeURIComponent(img.getAttribute("data-findings") || "%5B%5D"));
-          } catch (_e) {}
+          const pageNum = String(img.getAttribute("data-page") || "1");
+          const pageMeta = pagesByNum[pageNum] || {};
+          const width = Number(img.getAttribute("data-width") || pageMeta.width || 1);
+          const height = Number(img.getAttribute("data-height") || pageMeta.height || 1);
+          const pageFindings = findings.filter(function (f) {
+            return Number(f.page || 1) === Number(pageNum);
+          });
+          const pageTraces = pageMeta.traces || pageMeta.blocks || [];
 
           function paint() {
             const rect = img.getBoundingClientRect();
@@ -1023,9 +1029,34 @@
             overlay.innerHTML = "";
             overlay.style.width = rect.width + "px";
             overlay.style.height = rect.height + "px";
+
+            // 1) Trace detected text lines in red (fast)
+            const frag = document.createDocumentFragment();
+            pageTraces.forEach(function (t) {
+              if (!t.bbox || t.bbox.length < 4) return;
+              const x0 = t.bbox[0];
+              const y0 = t.bbox[1];
+              const x1 = t.bbox[2];
+              const y1 = t.bbox[3];
+              const box = document.createElement("div");
+              const level = t.level || "line";
+              box.className =
+                "ocr-trace-box" + (level === "letter" ? " is-letter" : " is-line");
+              box.style.left = x0 * scaleX + "px";
+              box.style.top = y0 * scaleY + "px";
+              box.style.width = Math.max(2, (x1 - x0) * scaleX) + "px";
+              box.style.height = Math.max(4, (y1 - y0) * scaleY) + "px";
+              if (t.text) box.title = String(t.text);
+              frag.appendChild(box);
+            });
+
+            // 2) Findings on top (severity colors)
             pageFindings.forEach(function (f) {
               if (!f.bbox || f.bbox.length < 4) return;
-              const [x0, y0, x1, y1] = f.bbox;
+              const x0 = f.bbox[0];
+              const y0 = f.bbox[1];
+              const x1 = f.bbox[2];
+              const y1 = f.bbox[3];
               const box = document.createElement("div");
               box.className = "scan-box severity-" + (f.severity || "medium");
               box.style.left = x0 * scaleX + "px";
@@ -1037,27 +1068,85 @@
               label.className = "scan-box-label";
               label.textContent = (f.type || "issue").replace(/_/g, " ");
               box.appendChild(label);
-              overlay.appendChild(box);
+              frag.appendChild(box);
             });
+            overlay.appendChild(frag);
           }
 
           if (img.complete) paint();
           else img.onload = paint;
+          window.addEventListener("resize", paint);
         });
       } else if (data.overlay_mode === "text") {
-        // Highlight matching lines inside office HTML preview.
+        // Highlight matching text inside office HTML / Excel grid preview.
         const preview = document.getElementById("office-preview");
         if (preview) {
-          const texts = findings.map(function (f) {
-            return (f.text || "").trim();
-          }).filter(Boolean);
-          preview.querySelectorAll("p, h3").forEach(function (el) {
-            const content = (el.textContent || "").trim();
-            const hit = texts.some(function (t) {
-              return t && content.indexOf(t) !== -1;
-            });
-            if (hit) el.classList.add("scan-text-hit");
+          const needles = [];
+          findings.forEach(function (f) {
+            const t = (f.text || "").trim();
+            if (t) needles.push(t);
+            const msg = f.message || "";
+            // Prefer the matched token quoted in the message, e.g. 'Signature'
+            const preferred = msg.match(/:\s*"([^"]{1,80})"|:\s*'([^']{1,80})'/);
+            if (preferred) {
+              const inner = (preferred[1] || preferred[2] || "").trim();
+              if (inner) needles.push(inner);
+            }
           });
+          const uniqueNeedles = [];
+          const seenN = {};
+          needles.forEach(function (n) {
+            const key = n.toLowerCase();
+            if (!key || seenN[key]) return;
+            seenN[key] = true;
+            uniqueNeedles.push(n);
+          });
+
+          function isHit(content) {
+            const c = (content || "").trim();
+            if (!c) return false;
+            const cl = c.toLowerCase();
+            return uniqueNeedles.some(function (t) {
+              const tl = String(t).toLowerCase();
+              return tl && (cl === tl || cl.indexOf(tl) !== -1);
+            });
+          }
+
+          // Clear previous hits
+          preview.querySelectorAll(".scan-text-hit").forEach(function (el) {
+            el.classList.remove("scan-text-hit");
+          });
+
+          let firstHit = null;
+          // Excel grid cells + generic office paragraphs
+          preview
+            .querySelectorAll("td, th, p, h3, .xlsx-table td")
+            .forEach(function (el) {
+              // Skip sheet chrome headers like A,B,C / row numbers
+              if (el.classList.contains("xlsx-colh") || el.classList.contains("xlsx-rowh") || el.classList.contains("xlsx-corner")) {
+                return;
+              }
+              if (isHit(el.textContent || "")) {
+                el.classList.add("scan-text-hit");
+                // Stronger mark for blank/missing signature fields
+                const content = (el.textContent || "").trim().toLowerCase();
+                const isBlankSig = findings.some(function (f) {
+                  const ft = String(f.type || "");
+                  const fx = String(f.text || "").trim().toLowerCase();
+                  return (
+                    (ft === "missing_signature" || ft === "blank_signature_line") &&
+                    fx &&
+                    (content === fx || content.indexOf(fx) !== -1)
+                  );
+                });
+                if (isBlankSig) el.classList.add("scan-blank-signature");
+                if (!firstHit) firstHit = el;
+              }
+            });
+
+          if (firstHit && firstHit.scrollIntoView) {
+            firstHit.scrollIntoView({ block: "center", behavior: "smooth" });
+          }
         }
       }
 

@@ -11,10 +11,16 @@
   const editNextName = document.getElementById("edit-next-name");
   const editError = document.getElementById("edit-error");
   const editHistoryList = document.getElementById("edit-history-list");
+  const editHistoryPane = document.querySelector(".edit-history-pane");
   const editWorkspace = document.getElementById("edit-workspace");
   const editToolbar = document.getElementById("edit-toolbar");
 
   if (!editBtn || !editPanel || !editWorkspace) return;
+
+  function setEditHistoryVisible(visible) {
+    editPanel.classList.toggle("edit-no-history", !visible);
+    if (editHistoryPane) editHistoryPane.hidden = !visible;
+  }
 
   let editDocId = null;
   let editKind = "";
@@ -281,6 +287,8 @@
     editPanel.hidden = false;
     if (editBackdrop) editBackdrop.hidden = false;
     document.body.classList.add("edit-open");
+    // Excel needs the full width for the grid (hide version history sidebar).
+    setEditHistoryVisible(kind !== "xlsx");
 
     const titles = {
       docx: "Document Editor (Microsoft Word)",
@@ -304,22 +312,25 @@
 
     try {
       const history = await loadHistory(documentId);
+      const resolvedKind = kind || history.kind || editKind || "";
+      editKind = resolvedKind;
+      setEditHistoryVisible(resolvedKind !== "xlsx");
       if (!history.editable && !history.can_edit) {
         showError("Only the owner can edit this file.");
         if (editSave) editSave.disabled = true;
-        renderHistory(history);
+        if (resolvedKind !== "xlsx") renderHistory(history);
         return;
       }
       if (editNextName) editNextName.textContent = history.next_filename || "—";
-      renderHistory(history);
+      if (resolvedKind !== "xlsx") renderHistory(history);
 
-      if ((kind || history.kind) === "docx") {
+      if (resolvedKind === "docx") {
         await openWordDesktopEditor(
           documentId,
           (history.current && history.current.filename) || ""
         );
       } else {
-        await openBrowserEditor(documentId, kind);
+        await openBrowserEditor(documentId, resolvedKind);
       }
     } catch (err) {
       if ((kind || editKind) === "docx") {
@@ -365,6 +376,7 @@
     editPanel.hidden = true;
     if (editBackdrop) editBackdrop.hidden = true;
     document.body.classList.remove("edit-open");
+    setEditHistoryVisible(true);
     editDocId = null;
     editKind = "";
     showError("");
