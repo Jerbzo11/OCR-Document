@@ -65,14 +65,7 @@
     <div class="toolbar-filters">
       <span class="fake-select">All Types</span>
       <span class="fake-select">Newest First</span>
-      <div class="view-toggle" aria-hidden="true">
-        <span class="is-active">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-        </span>
-        <span>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
-        </span>
-      </div>
+      {% include "partials/view_toggle.html" %}
     </div>
   </div>
 
@@ -85,6 +78,9 @@
 </section>
 
 {% include "partials/doc_modals.html" %}
-<script src="/static/js/dashboard.js?v=comments7"></script>
+<script src="/static/js/dashboard.js?v=exact1"></script>
 <script src="/static/js/share.js?v=share2"></script>
+<script src="/static/js/view_toggle.js?v=grid1"></script>
+<script src="/static/js/file_editors.js?v=upload3"></script>
+<script src="/static/js/edit_versions.js?v=worddesk1"></script>
 {% endblock %}

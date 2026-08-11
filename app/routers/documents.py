@@ -1,14 +1,19 @@
 from urllib.parse import quote
+from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
+from app.config import multipart_part_limit, settings
 from app.dependencies import CurrentUser, DbSession
 from app.models.document import DocumentStatus
-from app.services import document_service, document_scan, folder_service, ocr_service, preview_service, recent_service, share_service
-from app.services.dashboard_stats import build_dashboard_stats
-from app.services.document_service import DocumentServiceError
+from app.services import document_service, document_scan, editor_service, folder_service, ocr_service, preview_service, recent_service, share_service
+from app.services.docx_render import try_render_docx_to_pdf
+from app.services import docx_word_edit
+from app.services.dashboard_stats import build_dashboard_stats, format_bytes
+from app.services.document_service import DocumentServiceError, EDITABLE_EXTS
+from app.services.editor_service import EditorServiceError
 from app.services.extraction_service import process_document
 
 router = APIRouter(tags=["documents"])
@@ -46,7 +51,7 @@ async def upload_document(
     db: DbSession,
     user: CurrentUser,
 ):
-    form = await request.form()
+    form = await request.form(max_part_size=multipart_part_limit())
     uploads, paths = _extract_uploads(form)
     while len(paths) < len(uploads):
         paths.append(getattr(uploads[len(paths)], "filename", None) or "upload.bin")
@@ -160,12 +165,15 @@ async def delete_folder_endpoint(
     folder_id: int,
     db: DbSession,
     user: CurrentUser,
+    next: str | None = Form(None),
 ):
     folder = folder_service.get_user_folder(db, user, folder_id)
     if folder is None:
         raise HTTPException(status_code=404, detail="Folder not found")
     parent_id = folder.parent_id
     folder_service.delete_folder(db, user, folder)
+    if next and next.startswith("/") and not next.startswith("//"):
+        return RedirectResponse(url=next, status_code=303)
     if parent_id:
         return RedirectResponse(url=f"/dashboard?folder={parent_id}", status_code=303)
     return RedirectResponse(url="/dashboard", status_code=303)
@@ -305,7 +313,65 @@ async def preview_office_html(
     path = document_service.document_path(document)
     if not path.exists():
         return HTMLResponse("File missing.", status_code=404)
-    return preview_service.build_office_preview_response(path, kind)
+
+    # Exact Word layout for DOCX via Word→PDF when available.
+    if kind == "docx":
+        pdf_path = try_render_docx_to_pdf(path)
+        if pdf_path is not None and pdf_path.exists():
+            wrapped = (
+                "<style>"
+                ".docx-exact-wrap{display:flex;flex-direction:column;gap:.55rem;min-height:calc(100vh - 280px);}"
+                ".docx-exact-note{margin:0;font:12px/1.4 DM Sans,Segoe UI,sans-serif;color:#475569;}"
+                ".docx-exact-frame{flex:1 1 auto;width:100%;min-height:calc(100vh - 300px);"
+                "border:1px solid #e2e8f0;border-radius:8px;background:#fff;}"
+                "</style>"
+                "<div class='docx-exact-wrap'>"
+                "<p class='docx-exact-note'>Exact Word preview (shapes, colors, highlights)</p>"
+                f"<iframe class='docx-exact-frame preview-frame' title='Word preview' "
+                f"src='/documents/{document_id}/preview-pdf?t={int(pdf_path.stat().st_mtime)}'></iframe>"
+                "</div>"
+            )
+            return HTMLResponse(content=wrapped)
+
+    indexed_text = None
+    if kind == "docx":
+        indexed_text = "\n".join(
+            (page.content or "").strip()
+            for page in (document.pages or [])
+            if (page.content or "").strip()
+        ).strip() or None
+    return preview_service.build_office_preview_response(
+        path, kind, indexed_text=indexed_text
+    )
+
+
+@router.get("/documents/{document_id}/preview-pdf")
+async def preview_docx_pdf(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """Exact visual DOCX preview rendered through Microsoft Word → PDF."""
+    document = share_service.user_can_access_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if preview_service.preview_kind(document) != "docx":
+        raise HTTPException(status_code=400, detail="PDF preview is only for Word documents")
+    path = document_service.document_path(document)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="File missing")
+    pdf_path = try_render_docx_to_pdf(path)
+    if pdf_path is None or not pdf_path.exists():
+        raise HTTPException(
+            status_code=503,
+            detail="Exact Word preview unavailable. Is Microsoft Word installed?",
+        )
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        filename=f"{Path(document.original_filename).stem}.pdf",
+        content_disposition_type="inline",
+    )
 
 
 @router.post("/documents/{document_id}/scan")
@@ -390,6 +456,225 @@ async def download_document(
         path,
         filename=document.original_filename,
         media_type=document.mime_type,
+    )
+
+
+@router.get("/api/documents/{document_id}/versions")
+async def document_versions(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    owned = document_service.get_user_document(db, user, document_id)
+    accessible = owned or share_service.user_can_access_document(db, user, document_id)
+    if accessible is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    payload = document_service.list_edit_history(db, accessible)
+    payload["can_edit"] = owned is not None
+    kind = preview_service.preview_kind(accessible)
+    ext = document_service._extension(accessible.original_filename)
+    payload["kind"] = kind
+    payload["extension"] = ext
+    payload["is_image"] = kind == "image"
+    payload["editable"] = ext in EDITABLE_EXTS and owned is not None
+    return payload
+
+
+@router.get("/api/documents/{document_id}/editor-payload")
+async def document_editor_payload(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    try:
+        return editor_service.get_editor_payload(document)
+    except EditorServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/documents/{document_id}/edit-word/start")
+async def edit_word_start(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if preview_service.preview_kind(document) != "docx":
+        raise HTTPException(status_code=400, detail="Word desktop edit is only for .docx files.")
+    path = document_service.document_path(document)
+    try:
+        return docx_word_edit.start_word_edit_session(
+            user_id=user.id,
+            document_id=document.id,
+            source_path=path,
+            original_filename=document.original_filename,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/documents/{document_id}/edit-word/status")
+async def edit_word_status(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return docx_word_edit.word_edit_status(user_id=user.id, document_id=document.id)
+
+
+@router.post("/api/documents/{document_id}/edit-word/finish")
+async def edit_word_finish(
+    document_id: int,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    try:
+        old_path = document_service.document_path(document)
+        data = docx_word_edit.read_working_docx_bytes(
+            user_id=user.id, document_id=document.id
+        )
+        updated = document_service.apply_edited_bytes(
+            db,
+            user,
+            document,
+            data,
+            mime_type=(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ),
+        )
+    except DocumentServiceError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    try:
+        docx_word_edit.invalidate_docx_preview_cache(old_path)
+        docx_word_edit.invalidate_docx_preview_cache(
+            document_service.document_path(updated)
+        )
+    except Exception:
+        pass
+    docx_word_edit.cleanup_word_edit_session(user_id=user.id, document_id=document_id)
+    background_tasks.add_task(process_document, updated.id)
+    return {
+        "ok": True,
+        "document": {
+            "id": updated.id,
+            "name": updated.original_filename,
+            "size_label": format_bytes(updated.file_size or 0),
+            "edit_version": updated.edit_version,
+        },
+    }
+
+
+@router.post("/api/documents/{document_id}/edit-word/cancel")
+async def edit_word_cancel(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    docx_word_edit.cleanup_word_edit_session(
+        user_id=user.id, document_id=document.id, close_word=True
+    )
+    return {"ok": True}
+
+
+@router.post("/api/documents/{document_id}/edit")
+async def edit_document(
+    document_id: int,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    user: CurrentUser,
+    request: Request,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    content_type = (request.headers.get("content-type") or "").lower()
+    try:
+        if "application/json" in content_type:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise DocumentServiceError("Invalid editor payload.")
+            # Accept either { ...editor fields } or { "editor": {...} }
+            payload = body.get("editor") if isinstance(body.get("editor"), dict) else body
+            if not isinstance(payload, dict) or not payload:
+                raise DocumentServiceError("No edited content provided.")
+            updated = document_service.save_edited_payload(db, user, document, payload)
+        else:
+            # Raise part size so image-heavy edits are not capped at Starlette's 1MB default.
+            form = await request.form(max_part_size=multipart_part_limit())
+            editor_json = form.get("editor_json")
+            editor_file = form.get("editor_json_file")
+            file = form.get("file")
+            if editor_file is not None and getattr(editor_file, "read", None):
+                raw = await editor_file.read()
+                payload = editor_service.parse_editor_json(
+                    raw.decode("utf-8", errors="replace")
+                )
+                updated = document_service.save_edited_payload(db, user, document, payload)
+            elif editor_json:
+                payload = editor_service.parse_editor_json(str(editor_json))
+                updated = document_service.save_edited_payload(db, user, document, payload)
+            elif file is not None and getattr(file, "filename", None):
+                updated = await document_service.save_edited_upload(db, user, document, file)
+            else:
+                raise DocumentServiceError("No edited content provided.")
+    except DocumentServiceError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    except EditorServiceError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    background_tasks.add_task(process_document, updated.id)
+    return {
+        "ok": True,
+        "document": {
+            "id": updated.id,
+            "name": updated.original_filename,
+            "size_label": format_bytes(updated.file_size or 0),
+            "edit_version": updated.edit_version,
+            "status": updated.status,
+            "kind": preview_service.preview_kind(updated),
+        },
+        "history": document_service.list_edit_history(db, updated),
+    }
+
+
+@router.get("/api/documents/{document_id}/versions/{version_id}/download")
+async def download_document_version(
+    document_id: int,
+    version_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    pair = document_service.get_document_version(db, user, document_id, version_id)
+    if pair is None:
+        raise HTTPException(status_code=404, detail="Version not found.")
+    document, version = pair
+    path = document_service.version_path(document, version)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Version file missing.")
+    return FileResponse(
+        path,
+        filename=version.original_filename,
+        media_type=version.mime_type,
     )
 
 

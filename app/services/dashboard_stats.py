@@ -28,6 +28,7 @@ def kind_label(kind: str) -> str:
         "docx": "Document",
         "xlsx": "Spreadsheet",
         "pptx": "Presentation",
+        "txt": "Text",
         "unknown": "File",
     }.get(kind, "File")
 

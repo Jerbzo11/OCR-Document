@@ -12,6 +12,19 @@ from app.database import init_db
 from app.routers import auth, documents, pages, shares
 
 
+# Starlette defaults multipart parts to 1MB; raise so large docs can upload/save.
+try:
+    from starlette.formparsers import MultiPartParser
+
+    from app.config import multipart_part_limit
+
+    _part_ceil = multipart_part_limit()
+    MultiPartParser.max_part_size = _part_ceil
+    MultiPartParser.spool_max_size = _part_ceil
+except Exception:
+    pass
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     import os

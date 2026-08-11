@@ -10,17 +10,33 @@ from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models.document import Document, DocumentPage, DocumentStatus
+from app.models.document import Document, DocumentPage, DocumentStatus, DocumentVersion
 from app.models.user import User
+from app.services.dashboard_stats import format_bytes
 
 
 class DocumentServiceError(Exception):
     pass
 
 
+EDITED_NAME_RE = re.compile(r"^(?P<base>.+)\(Editedv(?P<num>\d+)\)$", re.IGNORECASE)
+EDITABLE_EXTS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".tiff",
+    ".tif",
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".pptx",
+    ".txt",
+}
+
+
 def _sanitize_filename(filename: str) -> str:
     name = Path(filename).name
-    name = re.sub(r"[^\w.\- ]+", "_", name, flags=re.UNICODE).strip()
+    name = re.sub(r"[^\w.\- ()]+", "_", name, flags=re.UNICODE).strip()
     return name or "upload.bin"
 
 
@@ -51,7 +67,7 @@ async def save_upload(
     if ext not in settings.allowed_extensions:
         raise DocumentServiceError(
             f"Unsupported file type '{ext}'. Only pictures and documents are allowed "
-            "(PNG, JPG, TIFF, PDF, DOCX, XLSX, PPTX). App/program files are blocked."
+            "(PNG, JPG, TIFF, PDF, DOCX, XLSX, PPTX, TXT). App/program files are blocked."
         )
     if ext == ".doc":
         raise DocumentServiceError("Legacy .doc is not supported. Please upload .docx.")
@@ -81,7 +97,7 @@ async def save_upload(
             if not chunk:
                 break
             size += len(chunk)
-            if size > settings.max_upload_size:
+            if settings.max_upload_size > 0 and size > settings.max_upload_size:
                 out.close()
                 dest.unlink(missing_ok=True)
                 max_mb = settings.max_upload_size // (1024 * 1024)
@@ -312,10 +328,205 @@ def search_suggestions(
 
 
 def delete_document(db: Session, user: User, document: Document) -> None:
+    version_paths = [
+        settings.upload_dir / str(document.user_id) / v.stored_filename
+        for v in (document.versions or [])
+    ]
     path = document_path(document)
     db.delete(document)
     db.commit()
     path.unlink(missing_ok=True)
+    for vp in version_paths:
+        vp.unlink(missing_ok=True)
+
+
+def version_label(version_number: int) -> str:
+    if version_number <= 0:
+        return "Original"
+    return f"Editedv{version_number}"
+
+
+def split_edited_filename(filename: str) -> tuple[str, int, str]:
+    """Return (base_stem, current_edit_num, extension)."""
+    path = Path(filename)
+    stem = path.stem
+    ext = path.suffix
+    match = EDITED_NAME_RE.match(stem)
+    if match:
+        return match.group("base"), int(match.group("num")), ext
+    return stem, 0, ext
+
+
+def next_edited_filename(current_filename: str) -> tuple[str, int]:
+    base, current_num, ext = split_edited_filename(current_filename)
+    nxt = current_num + 1
+    return f"{base}(Editedv{nxt}){ext}", nxt
+
+
+def version_path(document: Document, version: DocumentVersion) -> Path:
+    return settings.upload_dir / str(document.user_id) / version.stored_filename
+
+
+def list_edit_history(db: Session, document: Document) -> dict:
+    versions = (
+        db.query(DocumentVersion)
+        .filter(DocumentVersion.document_id == document.id)
+        .order_by(DocumentVersion.version_number.desc())
+        .all()
+    )
+    next_name, next_num = next_edited_filename(document.original_filename)
+    current_label = version_label(int(document.edit_version or 0))
+    if int(document.edit_version or 0) <= 0:
+        current_label = "Original"
+    return {
+        "document_id": document.id,
+        "can_edit": True,
+        "current": {
+            "filename": document.original_filename,
+            "version_number": int(document.edit_version or 0),
+            "label": current_label if int(document.edit_version or 0) > 0 else "Current",
+            "size_label": format_bytes(document.file_size or 0),
+            "is_current": True,
+        },
+        "next_filename": next_name,
+        "next_version_number": next_num,
+        "versions": [
+            {
+                "id": v.id,
+                "version_number": v.version_number,
+                "label": v.label,
+                "filename": v.original_filename,
+                "size_label": format_bytes(v.file_size or 0),
+                "created_at": v.created_at.isoformat() if v.created_at else None,
+                "created_label": (
+                    v.created_at.strftime("%b %d, %Y %I:%M %p") if v.created_at else "—"
+                ),
+                "is_current": False,
+            }
+            for v in versions
+        ],
+    }
+
+
+def apply_edited_bytes(
+    db: Session,
+    user: User,
+    document: Document,
+    data: bytes,
+    *,
+    mime_type: str | None = None,
+) -> Document:
+    if document.user_id != user.id:
+        raise DocumentServiceError("Only the owner can edit this file.")
+
+    current_ext = _extension(document.original_filename)
+    if current_ext not in EDITABLE_EXTS:
+        raise DocumentServiceError("This file type cannot be edited here yet.")
+
+    size = len(data)
+    if settings.max_upload_size > 0 and size > settings.max_upload_size:
+        max_mb = settings.max_upload_size // (1024 * 1024)
+        raise DocumentServiceError(f"File exceeds maximum size of {max_mb} MB.")
+    if size <= 0:
+        raise DocumentServiceError("Edited file is empty.")
+
+    # Archive the current file snapshot before replacing.
+    archive = DocumentVersion(
+        document_id=document.id,
+        version_number=int(document.edit_version or 0),
+        label=version_label(int(document.edit_version or 0)),
+        original_filename=document.original_filename,
+        stored_filename=document.stored_filename,
+        mime_type=document.mime_type,
+        file_size=document.file_size,
+    )
+    db.add(archive)
+
+    new_filename, new_version = next_edited_filename(document.original_filename)
+    stored = f"{uuid.uuid4().hex}{current_ext}"
+    dest = user_upload_dir(user.id) / stored
+    with dest.open("wb") as out:
+        out.write(data)
+
+    document.original_filename = _sanitize_filename(new_filename)
+    document.stored_filename = stored
+    if mime_type:
+        document.mime_type = mime_type
+    document.file_size = size
+    document.edit_version = new_version
+    document.status = DocumentStatus.PENDING.value
+    document.error_message = None
+    document.processed_at = None
+    document.pages.clear()
+    db.add(document)
+    db.commit()
+    db.refresh(document)
+    return document
+
+
+async def save_edited_upload(
+    db: Session,
+    user: User,
+    document: Document,
+    upload: UploadFile,
+) -> Document:
+    if not upload.filename:
+        raise DocumentServiceError("Filename is required.")
+
+    current_ext = _extension(document.original_filename)
+    new_ext = _extension(upload.filename)
+    if new_ext != current_ext:
+        raise DocumentServiceError(
+            f"Please save the same file type ({current_ext}) for this edit."
+        )
+
+    data = await upload.read()
+    return apply_edited_bytes(
+        db,
+        user,
+        document,
+        data,
+        mime_type=upload.content_type or document.mime_type,
+    )
+
+
+def save_edited_payload(
+    db: Session,
+    user: User,
+    document: Document,
+    payload: dict,
+) -> Document:
+    from app.services.editor_service import EditorServiceError, build_bytes_from_payload
+
+    try:
+        data, mime = build_bytes_from_payload(document, payload)
+    except EditorServiceError as exc:
+        raise DocumentServiceError(str(exc)) from exc
+    return apply_edited_bytes(db, user, document, data, mime_type=mime)
+
+
+def get_document_version(
+    db: Session, user: User, document_id: int, version_id: int
+) -> tuple[Document, DocumentVersion] | None:
+    document = get_user_document(db, user, document_id)
+    if document is None:
+        # Allow shared users to download history of files they can access.
+        from app.services import share_service
+
+        document = share_service.user_can_access_document(db, user, document_id)
+    if document is None:
+        return None
+    version = (
+        db.query(DocumentVersion)
+        .filter(
+            DocumentVersion.id == version_id,
+            DocumentVersion.document_id == document.id,
+        )
+        .first()
+    )
+    if version is None:
+        return None
+    return document, version
 
 
 def set_status(

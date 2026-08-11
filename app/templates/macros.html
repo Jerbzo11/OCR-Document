@@ -13,167 +13,256 @@
 </span>
 {%- endmacro %}
 
+{% macro file_kind_icon(kind, size=18) -%}
+{% if kind == 'folder' %}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+{% elif kind == 'image' %}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
+{% elif kind == 'pdf' %}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+{% elif kind == 'xlsx' %}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v16H4z"/><path d="M4 10h16M4 16h16M10 4v16"/></svg>
+{% elif kind == 'pptx' %}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8M12 18v2"/><path d="m10 9 5 3-5 3V9z"/></svg>
+{% else %}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/></svg>
+{% endif %}
+{%- endmacro %}
+
 {% macro documents_table(rows, empty_query_message, empty_default_html, page_mode='documents', current_folder_id=None) %}
 {% if rows %}
-<div class="table-wrap">
-  <table class="doc-table" id="doc-table" data-page-mode="{{ page_mode }}">
-    <thead>
-      <tr>
-        <th>Name</th>
-        <th>Type</th>
-        <th>Uploaded</th>
-        <th>Size</th>
-        <th>Indexing</th>
-        <th>Actions</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      {% if row.item_type == 'folder' %}
-      <tr class="folder-row" data-folder-id="{{ row.id }}" data-status="ready">
-        <td>
-          <a class="folder-link name-cell" href="/dashboard?folder={{ row.id }}">
-            <span class="file-icon file-folder" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-            </span>
-            <span class="name-text">
-              <strong>{{ row.name }}</strong>
-              <small>Folder</small>
-              <span class="name-meta-extra">{{ row.uploaded_label }} · by {{ row.uploaded_by }}</span>
-            </span>
-          </a>
-        </td>
-        <td><span class="type-badge type-folder">FOLDER</span></td>
-        <td>
-          <div class="uploaded-cell">
-            <strong>{{ row.uploaded_label }}</strong>
-            <small>by {{ row.uploaded_by }}</small>
-          </div>
-        </td>
-        <td>{{ row.size_label }}</td>
-        <td class="progress-cell"><span class="ready-dot" title="Folder"></span></td>
-        <td>
-          <div class="row-actions">
-            <button
-              type="button"
-              class="icon-btn delete-folder-btn"
-              title="Delete folder"
-              aria-label="Delete folder"
-              data-delete-folder-id="{{ row.id }}"
-              data-delete-folder-name="{{ row.name }}"
-            >
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
-            </button>
-          </div>
-        </td>
-      </tr>
-      {% else %}
-      <tr data-doc-id="{{ row.id }}" data-status="{{ row.status }}" data-favorite="{{ '1' if row.is_favorite else '0' }}">
-        <td>
-          <div class="name-with-star">
-            <button
-              type="button"
-              class="icon-btn star-btn {% if row.is_favorite %}is-favorite{% endif %}"
-              title="{{ 'Remove from favorites' if row.is_favorite else 'Add to favorites' }}"
-              aria-label="{{ 'Remove from favorites' if row.is_favorite else 'Add to favorites' }}"
-              data-favorite-id="{{ row.id }}"
-            >
-              {{ star_icon(row.is_favorite) }}
-            </button>
-            <button
-              type="button"
-              class="doc-name-btn name-cell"
-              data-preview-id="{{ row.id }}"
-              data-preview-name="{{ row.name }}"
-              data-preview-kind="{{ row.kind }}"
-              data-preview-size="{{ row.size_label }}"
-            >
-              <span class="file-icon file-{{ row.kind }}" aria-hidden="true">
-                {% if row.kind == 'image' %}
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></svg>
-                {% elif row.kind == 'pdf' %}
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
-                {% elif row.kind == 'xlsx' %}
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v16H4z"/><path d="M4 10h16M4 16h16M10 4v16"/></svg>
-                {% elif row.kind == 'pptx' %}
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8M12 18v2"/><path d="m10 9 5 3-5 3V9z"/></svg>
-                {% else %}
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h6"/></svg>
-                {% endif %}
-              </span>
+<div class="files-view" data-page-mode="{{ page_mode }}">
+  <div class="table-wrap files-list-view">
+    <table class="doc-table" id="doc-table" data-page-mode="{{ page_mode }}">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Uploaded</th>
+          <th>Size</th>
+          <th>Indexing</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        {% if row.item_type == 'folder' %}
+        <tr class="folder-row" data-folder-id="{{ row.id }}" data-status="ready">
+          <td>
+            <a class="folder-link name-cell" href="/dashboard?folder={{ row.id }}">
+              <span class="file-icon file-folder" aria-hidden="true">{{ file_kind_icon('folder', 18) }}</span>
               <span class="name-text">
                 <strong>{{ row.name }}</strong>
-                <small>{{ row.kind_label }} · {{ row.size_label }}</small>
+                <small>Folder</small>
                 <span class="name-meta-extra">{{ row.uploaded_label }} · by {{ row.uploaded_by }}</span>
               </span>
-            </button>
-          </div>
-        </td>
-        <td><span class="type-badge type-{{ row.ext }}">{{ row.ext|upper }}</span></td>
-        <td>
-          <div class="uploaded-cell">
-            <strong>{{ row.uploaded_label }}</strong>
-            <small>by {{ row.uploaded_by }}</small>
-          </div>
-        </td>
-        <td>{{ row.size_label }}</td>
-        <td class="progress-cell">
-          {% if row.status in ['pending', 'processing'] %}
-          <div class="index-progress" title="OCR reading in background">
-            <div class="index-progress-bar"></div>
-            <span class="index-progress-label">Reading…</span>
-          </div>
-          {% elif row.status == 'failed' %}
-          <div class="failed-actions">
-            <span class="badge badge-failed">failed</span>
-            <form method="post" action="/documents/{{ row.id }}/retry">
-              <button type="submit" class="btn btn-ghost btn-small">Retry</button>
-            </form>
-          </div>
-          {% else %}
-          <span class="ready-dot" title="Ready for search"></span>
-          {% endif %}
-        </td>
-        <td>
-          <div class="row-actions">
-            <a class="icon-btn" href="/documents/{{ row.id }}/download" title="Download" aria-label="Download">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
             </a>
+          </td>
+          <td><span class="type-badge type-folder">FOLDER</span></td>
+          <td>
+            <div class="uploaded-cell">
+              <strong>{{ row.uploaded_label }}</strong>
+              <small>by {{ row.uploaded_by }}</small>
+            </div>
+          </td>
+          <td>{{ row.size_label }}</td>
+          <td class="progress-cell"><span class="ready-dot" title="Folder"></span></td>
+          <td>
+            <div class="row-actions">
+              <button
+                type="button"
+                class="icon-btn delete-folder-btn"
+                title="Delete folder"
+                aria-label="Delete folder"
+                data-delete-folder-id="{{ row.id }}"
+                data-delete-folder-name="{{ row.name }}"
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+              </button>
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr data-doc-id="{{ row.id }}" data-status="{{ row.status }}" data-favorite="{{ '1' if row.is_favorite else '0' }}">
+          <td>
+            <div class="name-with-star">
+              <button
+                type="button"
+                class="icon-btn star-btn {% if row.is_favorite %}is-favorite{% endif %}"
+                title="{{ 'Remove from favorites' if row.is_favorite else 'Add to favorites' }}"
+                aria-label="{{ 'Remove from favorites' if row.is_favorite else 'Add to favorites' }}"
+                data-favorite-id="{{ row.id }}"
+              >
+                {{ star_icon(row.is_favorite) }}
+              </button>
+              <button
+                type="button"
+                class="doc-name-btn name-cell"
+                data-preview-id="{{ row.id }}"
+                data-preview-name="{{ row.name }}"
+                data-preview-kind="{{ row.kind }}"
+                data-preview-size="{{ row.size_label }}"
+                data-can-edit="1"
+              >
+                <span class="file-icon file-{{ row.kind }}" aria-hidden="true">{{ file_kind_icon(row.kind, 18) }}</span>
+                <span class="name-text">
+                  <strong>{{ row.name }}</strong>
+                  <small>{{ row.kind_label }} · {{ row.size_label }}</small>
+                  <span class="name-meta-extra">{{ row.uploaded_label }} · by {{ row.uploaded_by }}</span>
+                </span>
+              </button>
+            </div>
+          </td>
+          <td><span class="type-badge type-{{ row.ext }}">{{ row.ext|upper }}</span></td>
+          <td>
+            <div class="uploaded-cell">
+              <strong>{{ row.uploaded_label }}</strong>
+              <small>by {{ row.uploaded_by }}</small>
+            </div>
+          </td>
+          <td>{{ row.size_label }}</td>
+          <td class="progress-cell">
+            {% if row.status in ['pending', 'processing'] %}
+            <div class="index-progress" title="OCR reading in background">
+              <div class="index-progress-bar"></div>
+              <span class="index-progress-label">Reading…</span>
+            </div>
+            {% elif row.status == 'failed' %}
+            <div class="failed-actions">
+              <span class="badge badge-failed">failed</span>
+              <form method="post" action="/documents/{{ row.id }}/retry">
+                <button type="submit" class="btn btn-ghost btn-small">Retry</button>
+              </form>
+            </div>
+            {% else %}
+            <span class="ready-dot" title="Ready for search"></span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="row-actions">
+              <a class="icon-btn" href="/documents/{{ row.id }}/download" title="Download" aria-label="Download">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+              </a>
+              {% if page_mode in ['documents', 'favorites'] %}
+              <button
+                type="button"
+                class="icon-btn share-doc-btn"
+                title="Share"
+                aria-label="Share"
+                data-share-id="{{ row.id }}"
+                data-share-name="{{ row.name }}"
+                onclick="return window.DocShare ? window.DocShare.openFromButton(event, this) : false;"
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>
+              </button>
+              {% endif %}
+              {% if page_mode != 'shared' %}
+              <button
+                type="button"
+                class="icon-btn delete-doc-btn"
+                title="Delete"
+                aria-label="Delete"
+                data-delete-id="{{ row.id }}"
+                data-delete-name="{{ row.name }}"
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+              </button>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endif %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="files-grid files-grid-view" aria-label="Files grid">
+    {% for row in rows %}
+    {% if row.item_type == 'folder' %}
+    <article class="file-card is-folder" data-folder-id="{{ row.id }}" data-status="ready">
+      <div class="file-card-top">
+        <div class="file-card-menu">
+          <button type="button" class="icon-btn file-card-menu-btn" aria-label="Folder actions" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+          </button>
+          <div class="file-card-menu-panel" hidden>
+            <button type="button" class="file-card-menu-item delete-folder-btn" data-delete-folder-id="{{ row.id }}" data-delete-folder-name="{{ row.name }}">Delete folder</button>
+          </div>
+        </div>
+      </div>
+      <a class="file-card-body folder-link" href="/dashboard?folder={{ row.id }}">
+        <span class="file-card-icon file-icon file-folder" aria-hidden="true">{{ file_kind_icon('folder', 40) }}</span>
+        <span class="file-card-meta">
+          <strong class="file-card-name" title="{{ row.name }}">{{ row.name }}</strong>
+          <small>{{ row.uploaded_label }}</small>
+        </span>
+      </a>
+    </article>
+    {% else %}
+    <article class="file-card" data-doc-id="{{ row.id }}" data-status="{{ row.status }}" data-favorite="{{ '1' if row.is_favorite else '0' }}">
+      <div class="file-card-top">
+        {% if page_mode in ['documents', 'favorites'] %}
+        <button
+          type="button"
+          class="icon-btn star-btn file-card-star {% if row.is_favorite %}is-favorite{% endif %}"
+          title="{{ 'Remove from favorites' if row.is_favorite else 'Add to favorites' }}"
+          aria-label="{{ 'Remove from favorites' if row.is_favorite else 'Add to favorites' }}"
+          data-favorite-id="{{ row.id }}"
+        >
+          {{ star_icon(row.is_favorite) }}
+        </button>
+        {% endif %}
+        <div class="file-card-menu">
+          <button type="button" class="icon-btn file-card-menu-btn" aria-label="File actions" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+          </button>
+          <div class="file-card-menu-panel" hidden>
+            <a class="file-card-menu-item" href="/documents/{{ row.id }}/download">Download</a>
             {% if page_mode in ['documents', 'favorites'] %}
             <button
               type="button"
-              class="icon-btn share-doc-btn"
-              title="Share"
-              aria-label="Share"
+              class="file-card-menu-item share-doc-btn"
               data-share-id="{{ row.id }}"
               data-share-name="{{ row.name }}"
               onclick="return window.DocShare ? window.DocShare.openFromButton(event, this) : false;"
-            >
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg>
-            </button>
+            >Share</button>
             {% endif %}
             {% if page_mode != 'shared' %}
             <button
               type="button"
-              class="icon-btn delete-doc-btn"
-              title="Delete"
-              aria-label="Delete"
+              class="file-card-menu-item delete-doc-btn is-danger"
               data-delete-id="{{ row.id }}"
               data-delete-name="{{ row.name }}"
-            >
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
-            </button>
+            >Delete</button>
             {% endif %}
           </div>
-        </td>
-      </tr>
-      {% endif %}
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-<div class="table-footer">
-  <span>Showing 1 to {{ rows|length }} of {{ rows|length }} results</span>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="file-card-body doc-name-btn"
+        data-preview-id="{{ row.id }}"
+        data-preview-name="{{ row.name }}"
+        data-preview-kind="{{ row.kind }}"
+        data-preview-size="{{ row.size_label }}"
+        data-can-edit="1"
+      >
+        <span class="file-card-icon file-icon file-{{ row.kind }}" aria-hidden="true">{{ file_kind_icon(row.kind, 40) }}</span>
+        <span class="file-card-meta">
+          <strong class="file-card-name" title="{{ row.name }}">{{ row.name }}</strong>
+          <small>{{ row.size_label }}</small>
+          <small>{{ row.uploaded_label }}</small>
+        </span>
+      </button>
+    </article>
+    {% endif %}
+    {% endfor %}
+  </div>
+
+  <div class="table-footer">
+    <span>{{ rows|length }} item{{ 's' if rows|length != 1 else '' }}</span>
+  </div>
 </div>
 {% else %}
 <div class="empty-state">

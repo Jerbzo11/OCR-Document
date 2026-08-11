@@ -38,6 +38,10 @@ def _ensure_sqlite_columns() -> None:
                 )
             if "folder_id" not in columns:
                 conn.execute(text("ALTER TABLE documents ADD COLUMN folder_id INTEGER"))
+            if "edit_version" not in columns:
+                conn.execute(
+                    text("ALTER TABLE documents ADD COLUMN edit_version INTEGER NOT NULL DEFAULT 0")
+                )
         if "document_shares" in tables:
             share_cols = {col["name"] for col in inspector.get_columns("document_shares")}
             if "is_read" not in share_cols:

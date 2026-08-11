@@ -17,7 +17,52 @@ MIN_NATIVE_TEXT_CHARS = 20
 
 def extract_docx(path: Path) -> list[tuple[int, str, str]]:
     content = extract_docx_plain_text(path)
-    return [(1, content, ExtractionMethod.NATIVE.value)]
+    method = ExtractionMethod.NATIVE.value
+    if len(content.strip()) < MIN_NATIVE_TEXT_CHARS:
+        ocr_chunks = _ocr_docx_embedded_images(path)
+        if ocr_chunks:
+            joined = "\n\n".join(ocr_chunks).strip()
+            content = f"{content}\n\n{joined}".strip() if content.strip() else joined
+            method = ExtractionMethod.OCR.value
+    return [(1, content, method)]
+
+
+def _ocr_docx_embedded_images(path: Path) -> list[str]:
+    """OCR pictures inside a .docx when the file has little/no native text."""
+    from zipfile import ZipFile
+
+    from PIL import Image
+
+    chunks: list[str] = []
+    try:
+        with ZipFile(path) as zf:
+            media_names = sorted(
+                n
+                for n in zf.namelist()
+                if n.startswith("word/media/")
+                and Path(n).suffix.lower()
+                in {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
+            )
+            for name in media_names:
+                raw = zf.read(name)
+                suffix = Path(name).suffix.lower() or ".png"
+                with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                    tmp.write(raw)
+                    tmp_path = Path(tmp.name)
+                try:
+                    with Image.open(tmp_path) as img:
+                        width, height = img.size
+                    # Skip tiny icons/logos; keep page-like pictures.
+                    if width < 280 or height < 280 or (width * height) < 120_000:
+                        continue
+                    text = (ocr_service.ocr_image(str(tmp_path)) or "").strip()
+                    if text:
+                        chunks.append(text)
+                finally:
+                    tmp_path.unlink(missing_ok=True)
+    except Exception:
+        return chunks
+    return chunks
 
 
 def extract_xlsx(path: Path) -> list[tuple[int, str, str]]:
@@ -56,6 +101,11 @@ def extract_pdf(path: Path) -> list[tuple[int, str, str]]:
     return pages
 
 
+def extract_txt(path: Path) -> list[tuple[int, str, str]]:
+    content = path.read_text(encoding="utf-8", errors="replace")
+    return [(1, content, ExtractionMethod.NATIVE.value)]
+
+
 def extract_file(path: Path) -> list[tuple[int, str, str]]:
     ext = path.suffix.lower()
     if ext == ".docx":
@@ -66,6 +116,8 @@ def extract_file(path: Path) -> list[tuple[int, str, str]]:
         return extract_pptx(path)
     if ext == ".pdf":
         return extract_pdf(path)
+    if ext == ".txt":
+        return extract_txt(path)
     if ext in {".png", ".jpg", ".jpeg", ".tiff", ".tif"}:
         return extract_image(path)
     raise ValueError(f"Unsupported extension for extraction: {ext}")

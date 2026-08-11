@@ -6,6 +6,7 @@
   const metaEl = document.getElementById("preview-meta");
   const bodyEl = document.getElementById("preview-body");
   const downloadEl = document.getElementById("preview-download");
+  const editBtn = document.getElementById("preview-edit");
   const closeBtn = document.getElementById("preview-close");
 
   const confirmBackdrop = document.getElementById("confirm-backdrop");
@@ -138,12 +139,14 @@
       scanBtn.disabled = false;
       scanBtn.textContent = "Scan";
     }
+    if (window.DocEdit) window.DocEdit.updateButton({ canEdit: false });
     if (commentsThread) commentsThread.innerHTML = "";
     if (commentInput) commentInput.value = "";
     if (commentsCount) commentsCount.textContent = "0";
     stopCommentsPoll();
     setPreviewTab("preview");
-    currentPreview = { id: null, name: null, kind: null, sizeLabel: "" };
+    currentPreview = { id: null, name: null, kind: null, sizeLabel: "", canEdit: false };
+    window.__currentPreview = currentPreview;
   }
 
   function setPreviewTab(tabName) {
@@ -179,6 +182,7 @@
       docx: "Word Document",
       xlsx: "XLSX Spreadsheet",
       pptx: "Presentation",
+      txt: "Text File",
     };
     return map[kind] || ((kind || "file").toUpperCase() + " file");
   }
@@ -222,7 +226,7 @@
       deleteForm.action = "/documents/" + pendingDeleteId + "/delete";
     }
     deleteForm.method = "post";
-    // Keep user on Recent after deleting from that page.
+    // Stay on the same page/folder after delete (e.g. /dashboard?folder=12).
     let nextInput = deleteForm.querySelector('input[name="next"]');
     if (!nextInput) {
       nextInput = document.createElement("input");
@@ -230,9 +234,23 @@
       nextInput.name = "next";
       deleteForm.appendChild(nextInput);
     }
-    const pageMode = table ? table.getAttribute("data-page-mode") : "";
-    nextInput.value = pageMode === "recent" ? "/recent" : "/dashboard";
+    nextInput.value = deleteReturnUrl();
     deleteForm.submit();
+  }
+
+  function deleteReturnUrl() {
+    const pageMode = table ? table.getAttribute("data-page-mode") : "";
+    const path = window.location.pathname || "/dashboard";
+    if (pageMode === "recent" || path === "/recent") return "/recent";
+    if (path === "/favorites") return "/favorites";
+    if (path === "/shared") return "/shared";
+
+    const params = new URLSearchParams(window.location.search || "");
+    const folder = params.get("folder");
+    if (folder && /^\d+$/.test(folder)) {
+      return "/dashboard?folder=" + encodeURIComponent(folder);
+    }
+    return path.indexOf("/dashboard") === 0 ? "/dashboard" : "/dashboard";
   }
 
   function openFolderDialog() {
@@ -766,7 +784,7 @@
     }
   }
 
-  async function openPreview(id, name, kind, sizeLabel) {
+  async function openPreview(id, name, kind, sizeLabel, canEdit) {
     if (!panel || !backdrop || !bodyEl) return;
 
     currentPreview = {
@@ -774,12 +792,17 @@
       name: name,
       kind: kind,
       sizeLabel: sizeLabel || "",
+      canEdit: !!canEdit,
     };
+    window.__currentPreview = currentPreview;
     titleEl.textContent = name || "Preview";
     metaEl.textContent =
       kindDisplayLabel(kind) +
       (sizeLabel ? " · " + sizeLabel : "");
     downloadEl.href = "/documents/" + id + "/download";
+    if (window.DocEdit) {
+      window.DocEdit.updateButton({ canEdit: !!canEdit, kind: kind });
+    }
     if (scanBtn) {
       scanBtn.hidden = false;
       scanBtn.disabled = false;
@@ -825,11 +848,21 @@
       return;
     }
 
-    if (kind === "docx" || kind === "xlsx" || kind === "pptx") {
+    if (kind === "docx" || kind === "xlsx" || kind === "pptx" || kind === "txt") {
       try {
-        const res = await fetch("/documents/" + id + "/preview-html", {
-          credentials: "same-origin",
-        });
+        bodyEl.innerHTML =
+          '<p class="muted">' +
+          (kind === "docx"
+            ? "Loading exact Word preview (shapes, colors, highlights)…"
+            : "Loading preview…") +
+          "</p>";
+        const res = await fetch(
+          "/documents/" + id + "/preview-html?t=" + Date.now(),
+          {
+            credentials: "same-origin",
+            cache: "no-store",
+          }
+        );
         const html = await res.text();
         if (!res.ok) {
           bodyEl.innerHTML = "<p class='alert alert-error'>Could not preview this file.</p>";
@@ -1071,14 +1104,39 @@
       if (!res.ok) return;
       const data = await res.json();
       const isFavorite = !!data.is_favorite;
-      setStarButton(btn, isFavorite);
 
-      // On Favorites page, remove the row when unstarred.
-      const pageMode = table ? table.getAttribute("data-page-mode") : "";
+      document
+        .querySelectorAll('.star-btn[data-favorite-id="' + id + '"]')
+        .forEach(function (star) {
+          setStarButton(star, isFavorite);
+        });
+
+      document
+        .querySelectorAll(
+          'tr[data-doc-id="' + id + '"], .file-card[data-doc-id="' + id + '"]'
+        )
+        .forEach(function (el) {
+          el.setAttribute("data-favorite", isFavorite ? "1" : "0");
+        });
+
+      const filesView = document.querySelector(".files-view");
+      const pageMode = table
+        ? table.getAttribute("data-page-mode")
+        : filesView
+          ? filesView.getAttribute("data-page-mode")
+          : "";
       if (pageMode === "favorites" && !isFavorite) {
-        const row = btn.closest("tr");
-        if (row) row.remove();
-        if (table && !table.querySelector("tbody tr")) {
+        document
+          .querySelectorAll(
+            'tr[data-doc-id="' + id + '"], .file-card[data-doc-id="' + id + '"]'
+          )
+          .forEach(function (el) {
+            el.remove();
+          });
+        const remaining = document.querySelectorAll(
+          "#doc-table tbody tr, .files-grid .file-card"
+        ).length;
+        if (!remaining) {
           window.location.reload();
         }
       }
@@ -1089,54 +1147,64 @@
     }
   }
 
-  if (table) {
-    table.addEventListener("click", function (event) {
-      const starBtn = event.target.closest(".star-btn");
-      if (starBtn) {
-        event.preventDefault();
-        toggleFavorite(starBtn);
-        return;
-      }
+  document.addEventListener("click", function (event) {
+    const inFiles =
+      event.target.closest(".files-view") ||
+      event.target.closest(".doc-table") ||
+      event.target.closest(".file-card");
+    if (!inFiles) return;
 
-      const shareBtn = event.target.closest(".share-doc-btn");
-      if (shareBtn) {
-        // Handled by share.js (capture + DocShare).
-        return;
-      }
-
-      const deleteBtn = event.target.closest(".delete-doc-btn");
-      if (deleteBtn) {
-        event.preventDefault();
-        openConfirm(
-          deleteBtn.getAttribute("data-delete-id"),
-          deleteBtn.getAttribute("data-delete-name"),
-          "document"
-        );
-        return;
-      }
-
-      const deleteFolderBtn = event.target.closest(".delete-folder-btn");
-      if (deleteFolderBtn) {
-        event.preventDefault();
-        openConfirm(
-          deleteFolderBtn.getAttribute("data-delete-folder-id"),
-          deleteFolderBtn.getAttribute("data-delete-folder-name"),
-          "folder"
-        );
-        return;
-      }
-
-      const btn = event.target.closest("[data-preview-id]");
-      if (!btn) return;
+    const starBtn = event.target.closest(".star-btn");
+    if (starBtn && !starBtn.classList.contains("is-disabled")) {
       event.preventDefault();
-      openPreview(
-        btn.getAttribute("data-preview-id"),
-        btn.getAttribute("data-preview-name"),
-        btn.getAttribute("data-preview-kind"),
-        btn.getAttribute("data-preview-size") || ""
+      toggleFavorite(starBtn);
+      return;
+    }
+
+    const shareBtn = event.target.closest(".share-doc-btn");
+    if (shareBtn) {
+      // Handled by share.js (capture + DocShare).
+      return;
+    }
+
+    const deleteBtn = event.target.closest(".delete-doc-btn");
+    if (deleteBtn && !deleteBtn.disabled) {
+      event.preventDefault();
+      openConfirm(
+        deleteBtn.getAttribute("data-delete-id"),
+        deleteBtn.getAttribute("data-delete-name"),
+        "document"
       );
-    });
-  }
+      return;
+    }
+
+    const deleteFolderBtn = event.target.closest(".delete-folder-btn");
+    if (deleteFolderBtn) {
+      event.preventDefault();
+      openConfirm(
+        deleteFolderBtn.getAttribute("data-delete-folder-id"),
+        deleteFolderBtn.getAttribute("data-delete-folder-name"),
+        "folder"
+      );
+      return;
+    }
+
+    if (event.target.closest(".file-card-menu-btn") || event.target.closest(".file-card-menu-panel")) {
+      return;
+    }
+
+    const btn = event.target.closest("[data-preview-id]");
+    if (!btn) return;
+    event.preventDefault();
+    const canEdit = btn.getAttribute("data-can-edit") !== "0";
+    openPreview(
+      btn.getAttribute("data-preview-id"),
+      btn.getAttribute("data-preview-name"),
+      btn.getAttribute("data-preview-kind"),
+      btn.getAttribute("data-preview-size") || "",
+      canEdit
+    );
+  });
 
   if (closeBtn) closeBtn.addEventListener("click", closePreview);
   if (backdrop) backdrop.addEventListener("click", closePreview);

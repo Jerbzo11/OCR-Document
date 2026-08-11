@@ -11,6 +11,9 @@ env/
 
 # Keep demo data in this private repo; still ignore caches/tooling
 smoke_fixtures/
+uploads/_preview_cache/
+uploads/_word_edit/
+uploads/**/broken_*.docx
 *.egg-info/
 dist/
 build/

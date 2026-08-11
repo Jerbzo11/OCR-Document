@@ -56,10 +56,44 @@
   <footer class="preview-footer">
     <div class="preview-footer-actions">
       <a class="btn" id="preview-download" href="#">Download</a>
+      <button type="button" class="btn btn-secondary" id="preview-edit" hidden>Edit file</button>
       <button type="button" class="btn btn-primary" id="preview-scan" hidden>Scan</button>
     </div>
   </footer>
 </aside>
+
+<div class="edit-backdrop" id="edit-backdrop" hidden></div>
+<div class="edit-panel" id="edit-panel" hidden role="dialog" aria-modal="true" aria-labelledby="edit-panel-title">
+  <header class="edit-panel-header">
+    <div>
+      <h2 id="edit-panel-title">Edit file</h2>
+      <p class="muted" id="edit-panel-subtitle">Built-in editor — Save creates Name(Editedv1), Editedv2, …</p>
+      <p class="muted edit-next-line">Will save as: <strong id="edit-next-name">—</strong></p>
+    </div>
+    <div class="edit-panel-actions">
+      <button type="button" class="btn btn-ghost" id="edit-cancel">Cancel</button>
+      <button type="button" class="btn btn-primary" id="edit-save" disabled>Save</button>
+    </div>
+  </header>
+  <div class="edit-panel-body">
+    <section class="edit-workspace-pane">
+      <div class="edit-toolbar" id="edit-toolbar" hidden></div>
+      <div class="edit-workspace" id="edit-workspace">
+        <p class="muted">Loading editor…</p>
+      </div>
+      <p class="alert alert-error" id="edit-error" hidden></p>
+    </section>
+    <aside class="edit-history-pane">
+      <header>
+        <h3>Edit History</h3>
+        <p class="muted">Select a version to download</p>
+      </header>
+      <div class="edit-history-list" id="edit-history-list">
+        <p class="muted">Loading history…</p>
+      </div>
+    </aside>
+  </div>
+</div>
 
 <div class="confirm-backdrop" id="confirm-backdrop" hidden></div>
 <div class="confirm-dialog" id="confirm-dialog" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">

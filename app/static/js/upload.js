@@ -24,9 +24,8 @@
     ".docx",
     ".xlsx",
     ".pptx",
+    ".txt",
   ]);
-  const maxBytes = 25 * 1024 * 1024;
-  const maxFiles = 100;
   let dragDepth = 0;
   /** @type {{ file: File, relativePath: string }[]} */
   let pending = [];
@@ -131,7 +130,6 @@
 
   function mergeItems(items) {
     const skippedUnsupported = [];
-    const skippedLarge = [];
     const seen = new Set(pending.map(function (item) {
       return item.relativePath.toLowerCase();
     }));
@@ -147,12 +145,7 @@
         skippedUnsupported.push(item.file.name);
         continue;
       }
-      if (item.file.size > maxBytes) {
-        skippedLarge.push(item.file.name);
-        continue;
-      }
 
-      if (pending.length >= maxFiles) break;
       pending.push({ file: item.file, relativePath: path });
       seen.add(key);
     }
@@ -163,9 +156,6 @@
         skippedUnsupported.length +
           " unsupported file(s) skipped (app/program files like .app are not allowed)"
       );
-    }
-    if (skippedLarge.length) {
-      notes.push(skippedLarge.length + " file(s) over 25 MB skipped");
     }
     if (items.length && !pending.length) {
       showError(

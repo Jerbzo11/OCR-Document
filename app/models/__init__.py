@@ -1,4 +1,4 @@
-from app.models.document import Document, DocumentPage
+from app.models.document import Document, DocumentPage, DocumentVersion
 from app.models.folder import Folder
 from app.models.recent import DocumentOpen
 from app.models.share import DocumentShare, ShareComment
@@ -8,6 +8,7 @@ __all__ = [
     "User",
     "Document",
     "DocumentPage",
+    "DocumentVersion",
     "Folder",
     "DocumentShare",
     "ShareComment",

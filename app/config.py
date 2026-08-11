@@ -18,7 +18,12 @@ class Settings(BaseSettings):
         alias="DATABASE_URL",
     )
     upload_dir: Path = Field(default=BASE_DIR / "uploads", alias="UPLOAD_DIR")
-    max_upload_size: int = Field(default=25 * 1024 * 1024, alias="MAX_UPLOAD_SIZE")
+    # 0 = unlimited. Multipart parser uses multipart_max_part_size for streaming.
+    max_upload_size: int = Field(default=0, alias="MAX_UPLOAD_SIZE")
+    multipart_max_part_size: int = Field(
+        default=100 * 1024 * 1024 * 1024,  # 100 GB practical ceiling for Starlette
+        alias="MULTIPART_MAX_PART_SIZE",
+    )
     session_cookie_name: str = "session"
     session_max_age: int = 60 * 60 * 24 * 7  # 7 days
     allowed_extensions: set[str] = {
@@ -31,6 +36,7 @@ class Settings(BaseSettings):
         ".docx",
         ".xlsx",
         ".pptx",
+        ".txt",
     }
 
     model_config = {
@@ -42,3 +48,10 @@ class Settings(BaseSettings):
 
 settings = Settings()
 settings.upload_dir.mkdir(parents=True, exist_ok=True)
+
+
+def multipart_part_limit() -> int:
+    """Bytes allowed per multipart form part (Starlette requires a positive ceiling)."""
+    if settings.max_upload_size > 0:
+        return settings.max_upload_size
+    return settings.multipart_max_part_size
