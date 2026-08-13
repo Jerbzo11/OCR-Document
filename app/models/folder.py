@@ -25,6 +25,11 @@ class Folder(Base):
         server_default=func.now(),
         nullable=False,
     )
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
 
     owner = relationship("User", back_populates="folders")
     parent = relationship("Folder", remote_side=[id], back_populates="children")

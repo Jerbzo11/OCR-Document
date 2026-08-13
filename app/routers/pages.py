@@ -11,11 +11,28 @@ from app.services.dashboard_stats import (
     build_document_rows,
     build_favorites_stats,
     build_folder_rows,
+    build_trash_stats,
 )
 from app.services.document_service import DocumentServiceError
+from app.services.file_type_filter import (
+    TYPE_FILTER_OPTIONS,
+    filter_documents_by_type,
+    matches_type_filter,
+    normalize_type_filter,
+    type_filter_label,
+)
 
 router = APIRouter(tags=["pages"])
 templates = Jinja2Templates(directory="app/templates")
+
+
+def _type_filter_context(type_raw: str | None) -> dict:
+    key = normalize_type_filter(type_raw)
+    return {
+        "type_filter": key,
+        "type_filter_label": type_filter_label(key),
+        "type_filter_options": TYPE_FILTER_OPTIONS,
+    }
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -31,6 +48,7 @@ async def dashboard(
     db: DbSession,
     user: CurrentUser,
     q: str | None = None,
+    type: str | None = None,
     uploaded: str | None = None,
     folder: int | None = None,
     created: str | None = None,
@@ -38,6 +56,7 @@ async def dashboard(
     upload_warnings: str | None = None,
 ):
     query = (q or "").strip()
+    type_key = normalize_type_filter(type)
     current_folder = None
     if folder is not None:
         current_folder = folder_service.get_user_folder(db, user, folder)
@@ -45,14 +64,17 @@ async def dashboard(
             return RedirectResponse(url="/dashboard", status_code=303)
 
     all_documents = document_service.list_documents(db, user)
+    folder_rows: list[dict] = []
     if query:
         documents = document_service.search_documents(db, user, query)
-        folder_rows: list[dict] = []
     else:
         folder_id = current_folder.id if current_folder else None
         documents = document_service.list_documents(db, user, folder_id=folder_id)
-        folders = folder_service.list_folders(db, user, parent_id=folder_id)
-        folder_rows = build_folder_rows(folders, user.username)
+        if type_key == "all":
+            folders = folder_service.list_folders(db, user, parent_id=folder_id)
+            folder_rows = build_folder_rows(folders, user.username)
+
+    documents = filter_documents_by_type(documents, type_key)
 
     uploaded_count = 0
     if uploaded:
@@ -83,6 +105,7 @@ async def dashboard(
             "breadcrumbs": breadcrumbs,
             "active_nav": "documents",
             "page_mode": "documents",
+            **_type_filter_context(type_key),
         },
     )
 
@@ -93,8 +116,10 @@ async def favorites(
     db: DbSession,
     user: CurrentUser,
     q: str | None = None,
+    type: str | None = None,
 ):
     query = (q or "").strip()
+    type_key = normalize_type_filter(type)
     all_favorites = document_service.list_documents(db, user, favorites_only=True)
     if query:
         documents = document_service.search_documents(
@@ -102,6 +127,7 @@ async def favorites(
         )
     else:
         documents = all_favorites
+    documents = filter_documents_by_type(documents, type_key)
 
     # Sidebar storage still reflects all documents.
     all_documents = document_service.list_documents(db, user)
@@ -122,6 +148,7 @@ async def favorites(
             "active_nav": "favorites",
             "page_mode": "favorites",
             "current_folder": None,
+            **_type_filter_context(type_key),
         },
     )
 
@@ -132,13 +159,17 @@ async def recent_page(
     db: DbSession,
     user: CurrentUser,
     q: str | None = None,
+    type: str | None = None,
 ):
     query = (q or "").strip()
+    type_key = normalize_type_filter(type)
     all_opens = recent_service.list_recent_opens(db, user)
     if query:
-        opens = recent_service.list_recent_opens(db, user, query=query)
+        opens = recent_service.list_recent_opens(
+            db, user, query=query, type_filter=type_key
+        )
     else:
-        opens = all_opens
+        opens = recent_service.list_recent_opens(db, user, type_filter=type_key)
 
     all_documents = document_service.list_documents(db, user)
     stats = build_dashboard_stats(all_documents)
@@ -158,6 +189,7 @@ async def recent_page(
             "active_nav": "recent",
             "page_mode": "recent",
             "current_folder": None,
+            **_type_filter_context(type_key),
         },
     )
 
@@ -168,13 +200,21 @@ async def shared_with_me(
     db: DbSession,
     user: CurrentUser,
     q: str | None = None,
+    type: str | None = None,
 ):
     query = (q or "").strip()
+    type_key = normalize_type_filter(type)
     all_shares = share_service.list_shared_with_me(db, user)
     if query:
         shares = share_service.search_shared_with_me(db, user, query)
     else:
         shares = all_shares
+    if type_key != "all":
+        shares = [
+            s
+            for s in shares
+            if s.document is not None and matches_type_filter(s.document, type_key)
+        ]
 
     all_documents = document_service.list_documents(db, user)
     stats = build_dashboard_stats(all_documents)
@@ -195,6 +235,54 @@ async def shared_with_me(
             "q": query,
             "active_nav": "shared",
             "page_mode": "shared",
+            "current_folder": None,
+            **_type_filter_context(type_key),
+        },
+    )
+
+
+@router.get("/trash", response_class=HTMLResponse)
+async def trash_page(
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    q: str | None = None,
+):
+    query = (q or "").strip().lower()
+    trash_folders = folder_service.list_trash_folders(db, user)
+    trash_documents = document_service.list_trash_documents(db, user)
+
+    if query:
+        trash_folders = [
+            f
+            for f in trash_folders
+            if query in folder_service.folder_display_name(f.name).lower()
+        ]
+        trash_documents = [
+            d
+            for d in trash_documents
+            if query in (d.original_filename or "").lower()
+        ]
+
+    all_documents = document_service.list_documents(db, user)
+    stats = build_dashboard_stats(all_documents)
+    trash_stats = build_trash_stats(trash_folders, trash_documents)
+    rows = build_folder_rows(trash_folders, user.username) + build_document_rows(
+        trash_documents, user.username
+    )
+
+    return templates.TemplateResponse(
+        request,
+        "trash.html",
+        {
+            "title": "Trash",
+            "user": user,
+            "rows": rows,
+            "stats": stats,
+            "trash_stats": trash_stats,
+            "q": q or "",
+            "active_nav": "trash",
+            "page_mode": "trash",
             "current_folder": None,
         },
     )

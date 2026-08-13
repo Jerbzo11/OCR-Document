@@ -38,13 +38,19 @@ def extension_of(document: Document) -> str:
 
 
 def build_folder_rows(folders: list, username: str) -> list[dict]:
+    from app.services.folder_service import folder_display_name
+
     rows: list[dict] = []
     for folder in folders:
+        name = folder_display_name(folder.name)
+        deleted_label = None
+        if getattr(folder, "deleted_at", None) is not None:
+            deleted_label = folder.deleted_at.strftime("%b %d, %Y %I:%M %p")
         rows.append(
             {
                 "item_type": "folder",
                 "id": folder.id,
-                "name": folder.name,
+                "name": name,
                 "ext": "folder",
                 "kind": "folder",
                 "kind_label": "Folder",
@@ -52,9 +58,12 @@ def build_folder_rows(folders: list, username: str) -> list[dict]:
                 "is_favorite": False,
                 "size_label": "—",
                 "uploaded_label": (
-                    folder.created_at.strftime("%b %d, %Y %I:%M %p")
-                    if folder.created_at
-                    else "—"
+                    deleted_label
+                    or (
+                        folder.created_at.strftime("%b %d, %Y %I:%M %p")
+                        if folder.created_at
+                        else "—"
+                    )
                 ),
                 "uploaded_by": username,
             }
@@ -67,6 +76,7 @@ def build_document_rows(documents: list[Document], username: str) -> list[dict]:
     for doc in documents:
         kind = preview_service.preview_kind(doc)
         ext = extension_of(doc)
+        when = getattr(doc, "deleted_at", None) or doc.created_at
         rows.append(
             {
                 "item_type": "document",
@@ -79,14 +89,39 @@ def build_document_rows(documents: list[Document], username: str) -> list[dict]:
                 "is_favorite": bool(getattr(doc, "is_favorite", False)),
                 "size_label": format_bytes(doc.file_size or 0),
                 "uploaded_label": (
-                    doc.created_at.strftime("%b %d, %Y %I:%M %p")
-                    if doc.created_at
-                    else "—"
+                    when.strftime("%b %d, %Y %I:%M %p") if when else "—"
                 ),
                 "uploaded_by": username,
             }
         )
     return rows
+
+
+def build_trash_stats(folders: list, documents: list[Document]) -> dict:
+    total_items = len(folders) + len(documents)
+    used = sum(int(doc.file_size or 0) for doc in documents)
+    now = datetime.now(timezone.utc)
+    week_ago = now - timedelta(days=7)
+    recent = 0
+    for item in list(folders) + list(documents):
+        deleted = getattr(item, "deleted_at", None)
+        if deleted is None:
+            continue
+        if deleted.tzinfo is None:
+            deleted = deleted.replace(tzinfo=timezone.utc)
+        if deleted >= week_ago:
+            recent += 1
+    types = {extension_of(doc) for doc in documents}
+    if folders:
+        types.add("folder")
+    return {
+        "total_items": total_items,
+        "folder_count": len(folders),
+        "file_count": len(documents),
+        "storage_used_label": format_bytes(used),
+        "deleted_recently": recent,
+        "file_types": len(types),
+    }
 
 
 def build_dashboard_stats(documents: list[Document]) -> dict:

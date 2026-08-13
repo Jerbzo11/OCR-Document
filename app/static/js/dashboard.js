@@ -194,25 +194,64 @@
     if (confirmDialog) confirmDialog.hidden = true;
   }
 
+  function restoreItem(id, kind) {
+    if (!id || !deleteForm) return;
+    if (kind === "folder") {
+      deleteForm.action = "/folders/" + id + "/restore";
+    } else {
+      deleteForm.action = "/documents/" + id + "/restore";
+    }
+    deleteForm.method = "post";
+    let nextInput = deleteForm.querySelector('input[name="next"]');
+    if (!nextInput) {
+      nextInput = document.createElement("input");
+      nextInput.type = "hidden";
+      nextInput.name = "next";
+      deleteForm.appendChild(nextInput);
+    }
+    nextInput.value = "/trash";
+    deleteForm.submit();
+  }
+
+  function isTrashPage() {
+    const pageMode = table ? table.getAttribute("data-page-mode") : "";
+    const path = window.location.pathname || "";
+    return pageMode === "trash" || path === "/trash" || path.indexOf("/trash") === 0;
+  }
+
   function openConfirm(id, name, kind) {
     pendingDeleteId = id;
     pendingDeleteKind = kind || "document";
+    const permanent = isTrashPage();
     if (confirmTitle) {
       confirmTitle.textContent =
         pendingDeleteKind === "folder" ? "Delete folder?" : "Delete document?";
     }
     if (confirmMessage) {
-      if (pendingDeleteKind === "folder") {
+      if (permanent) {
+        if (pendingDeleteKind === "folder") {
+          confirmMessage.textContent =
+            'Are you sure you want to delete folder "' +
+            (name || "this folder") +
+            '" and everything inside it? This cannot be undone.';
+        } else {
+          confirmMessage.textContent =
+            'Are you sure you want to delete "' +
+            (name || "this document") +
+            '"? This cannot be undone.';
+        }
+      } else if (pendingDeleteKind === "folder") {
         confirmMessage.textContent =
-          'Are you sure you want to delete folder "' +
+          'Move folder "' +
           (name || "this folder") +
-          '" and everything inside it? This cannot be undone.';
+          '" and everything inside it to Trash?';
       } else {
         confirmMessage.textContent =
-          'Are you sure you want to delete "' +
-          (name || "this document") +
-          '"? This cannot be undone.';
+          'Move "' + (name || "this document") + '" to Trash?';
       }
+    }
+    if (confirmOk) {
+      confirmOk.textContent = permanent ? "Yes, delete" : "Move to Trash";
     }
     if (confirmBackdrop) confirmBackdrop.hidden = false;
     if (confirmDialog) confirmDialog.hidden = false;
@@ -220,10 +259,13 @@
 
   function confirmDelete() {
     if (!pendingDeleteId || !deleteForm) return;
+    const permanent = isTrashPage();
     if (pendingDeleteKind === "folder") {
-      deleteForm.action = "/folders/" + pendingDeleteId + "/delete";
+      deleteForm.action =
+        "/folders/" + pendingDeleteId + (permanent ? "/purge" : "/delete");
     } else {
-      deleteForm.action = "/documents/" + pendingDeleteId + "/delete";
+      deleteForm.action =
+        "/documents/" + pendingDeleteId + (permanent ? "/purge" : "/delete");
     }
     deleteForm.method = "post";
     // Stay on the same page/folder after delete (e.g. /dashboard?folder=12).
@@ -241,6 +283,7 @@
   function deleteReturnUrl() {
     const pageMode = table ? table.getAttribute("data-page-mode") : "";
     const path = window.location.pathname || "/dashboard";
+    if (pageMode === "trash" || path === "/trash") return "/trash";
     if (pageMode === "recent" || path === "/recent") return "/recent";
     if (path === "/favorites") return "/favorites";
     if (path === "/shared") return "/shared";
@@ -1253,6 +1296,24 @@
     const shareBtn = event.target.closest(".share-doc-btn");
     if (shareBtn) {
       // Handled by share.js (capture + DocShare).
+      return;
+    }
+
+    // Let download / plain links in the actions column work normally.
+    if (event.target.closest(".row-actions a[href], .file-card-menu-panel a[href]")) {
+      return;
+    }
+
+    const restoreBtn = event.target.closest(".restore-btn");
+    if (restoreBtn && !restoreBtn.disabled) {
+      event.preventDefault();
+      const folderId = restoreBtn.getAttribute("data-restore-folder-id");
+      const docId = restoreBtn.getAttribute("data-restore-id");
+      if (folderId) {
+        restoreItem(folderId, "folder");
+      } else if (docId) {
+        restoreItem(docId, "document");
+      }
       return;
     }
 

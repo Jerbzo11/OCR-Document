@@ -58,9 +58,10 @@
     <form class="table-search" method="get" action="/recent" data-suggest="1" data-suggest-scope="recent">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input type="search" name="q" value="{{ q or '' }}" placeholder="Search recent files..." autocomplete="off">
+      <input type="hidden" name="type" value="{{ type_filter|default('all') }}">
     </form>
     <div class="toolbar-filters">
-      <span class="fake-select">All Types</span>
+      {% include "partials/type_filter.html" %}
       <span class="fake-select">All Time</span>
       {% include "partials/view_toggle.html" %}
     </div>
@@ -259,8 +260,8 @@
   </div>
   {% else %}
   <div class="empty-state">
-    {% if q %}
-    <p>No recent files match “{{ q }}”.</p>
+    {% if q or (type_filter|default('all')) != 'all' %}
+    <p>No recent files match{% if q %} “{{ q }}”{% endif %}{% if (type_filter|default('all')) != 'all' %} for {{ type_filter_label }}{% endif %}.</p>
     {% else %}
     <p>No recently opened files yet. Open a file from <a href="/dashboard">My Documents</a> or <a href="/shared">Shared with me</a>.</p>
     {% endif %}
@@ -269,10 +270,11 @@
 </section>
 
 {% include "partials/doc_modals.html" %}
-<script src="/static/js/dashboard.js?v=scanfast1"></script>
+<script src="/static/js/dashboard.js?v=type1"></script>
 <script src="/static/js/share.js?v=share2"></script>
 <script src="/static/js/view_toggle.js?v=grid1"></script>
+<script src="/static/js/type_filter.js?v=typefilter2"></script>
 <script src="/static/js/excel_formulas_lib.js?v=xlsxformulas2"></script>
-<script src="/static/js/file_editors.js?v=xlsxribbontab1"></script>
+<script src="/static/js/file_editors.js?v=xlsxfix3"></script>
 <script src="/static/js/edit_versions.js?v=xlsxfullhist1"></script>
 {% endblock %}

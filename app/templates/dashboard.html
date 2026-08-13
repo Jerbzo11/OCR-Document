@@ -109,12 +109,13 @@
     <form class="table-search" method="get" action="/dashboard" data-suggest="1" data-suggest-scope="all">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input type="search" name="q" value="{{ q or '' }}" placeholder="Search by filename or text..." autocomplete="off">
+      <input type="hidden" name="type" value="{{ type_filter|default('all') }}">
       {% if current_folder %}
       <input type="hidden" name="folder" value="{{ current_folder.id }}">
       {% endif %}
     </form>
     <div class="toolbar-filters">
-      <span class="fake-select">All Types</span>
+      {% include "partials/type_filter.html" %}
       <span class="fake-select">Newest First</span>
       <button type="button" class="icon-btn toolbar-filter-btn" title="Filters" aria-label="Filters" disabled>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16l-6 7.5V19l-4 2v-8.5L4 5z"/></svg>
@@ -137,10 +138,11 @@
 </section>
 
 {% include "partials/doc_modals.html" %}
-<script src="/static/js/dashboard.js?v=scanfast1"></script>
+<script src="/static/js/dashboard.js?v=type1"></script>
 <script src="/static/js/share.js?v=share2"></script>
 <script src="/static/js/view_toggle.js?v=grid1"></script>
+<script src="/static/js/type_filter.js?v=typefilter2"></script>
 <script src="/static/js/excel_formulas_lib.js?v=xlsxformulas2"></script>
-<script src="/static/js/file_editors.js?v=xlsxribbontab1"></script>
+<script src="/static/js/file_editors.js?v=xlsxfix3"></script>
 <script src="/static/js/edit_versions.js?v=xlsxfullhist1"></script>
 {% endblock %}

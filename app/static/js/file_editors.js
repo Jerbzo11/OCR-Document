@@ -3664,9 +3664,26 @@
 
     const wrap = el("div", "oe-sheet-wrap");
     const table = el("table", "oe-sheet-table");
+    const cellEditor = el("input", "oe-cell-editor");
+    cellEditor.type = "text";
+    cellEditor.spellcheck = false;
+    cellEditor.autocomplete = "off";
+    cellEditor.hidden = true;
+    cellEditor.setAttribute("aria-label", "Cell editor");
+    const fillHandle = el("div", "oe-fill-handle");
+    fillHandle.title = "Drag to fill cells";
+    fillHandle.hidden = true;
     wrap.appendChild(table);
+    wrap.appendChild(cellEditor);
+    wrap.appendChild(fillHandle);
     ui.stage.appendChild(wrap);
     ui.stage.appendChild(statusBar);
+
+    let fillDragging = false;
+    let fillSource = null;
+    let fillPreview = null;
+    let editSnapshot = "";
+    let cellEditorOpen = false;
 
     function ensureMeta(name) {
       const key = name || active;
@@ -3891,7 +3908,9 @@
     }
 
     function isFormulaMode() {
-      const fv = String(formula.value || "");
+      const fv = String(
+        (cellEditorOpen ? cellEditor.value : formula.value) || ""
+      );
       if (formulaEditActive && /^\s*=/.test(fv)) return true;
       if (editing && /^\s*=/.test(fv)) return true;
       return false;
@@ -3963,13 +3982,15 @@
       }
 
       formula.value = v;
+      if (cellEditorOpen) cellEditor.value = v;
       formulaEditActive = true;
       editing = true;
       mirrorFormulaToEditCell();
       window.setTimeout(function () {
         try {
-          formula.focus();
-          formula.setSelectionRange(pointToken.end, pointToken.end);
+          const target = cellEditorOpen ? cellEditor : formula;
+          target.focus();
+          target.setSelectionRange(pointToken.end, pointToken.end);
         } catch (_e) {}
       }, 0);
     }
@@ -5251,11 +5272,135 @@
     function mirrorFormulaToEditCell() {
       if (!editing && !formulaEditActive) return;
       const cell = cellAt(editCell.r, editCell.c);
-      cell.v = formula.value;
+      const val = cellEditorOpen ? cellEditor.value : formula.value;
+      cell.v = val;
+      formula.value = val;
+      if (cellEditorOpen) cellEditor.value = val;
       const td = table.querySelector(
         'td[data-r="' + editCell.r + '"][data-c="' + editCell.c + '"]'
       );
-      if (td) td.textContent = formula.value;
+      if (td && !cellEditorOpen) td.textContent = val;
+    }
+
+    function beginEdit(opts) {
+      opts = opts || {};
+      formulaPointing = false;
+      pointToken = null;
+      const r = opts.r != null ? opts.r : sel.r2;
+      const c = opts.c != null ? opts.c : sel.c2;
+      setSelection(r, c, r, c, { skipFormulaSync: true });
+      editCell = { r: r, c: c };
+      const cell = cellAt(r, c);
+      editSnapshot = String(cell.v || "");
+      const val =
+        opts.replaceWith != null ? String(opts.replaceWith) : editSnapshot;
+      editing = true;
+      formulaEditActive = /^\s*=/.test(val);
+      formula.value = val;
+      cellEditor.value = val;
+      // Ensure the active cell is rendered before measuring.
+      const td = table.querySelector('td[data-r="' + r + '"][data-c="' + c + '"]');
+      if (td) td.textContent = "";
+      placeCellEditor();
+      window.setTimeout(function () {
+        try {
+          cellEditor.focus();
+          if (opts.caretEnd) {
+            const len = cellEditor.value.length;
+            cellEditor.setSelectionRange(len, len);
+          } else {
+            cellEditor.select();
+          }
+        } catch (_e) {}
+      }, 0);
+    }
+
+    const ZERO_ARG_FUNCS = {
+      NOW: 1,
+      TODAY: 1,
+      RAND: 1,
+      PI: 1,
+      TRUE: 1,
+      FALSE: 1,
+      NA: 1,
+      SHEET: 1,
+      SHEETS: 1,
+    };
+
+    function sanitizeFormulaValue(raw, forSave) {
+      let text = String(raw == null ? "" : raw).replace(/\r/g, "");
+      text = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+      const trimmed = text.trim();
+      if (!/^\s*=/.test(trimmed)) return text;
+      let formula = trimmed.replace(/\s+/g, " ");
+      if (formula === "=" || formula === "==" || !formula.slice(1).trim()) {
+        return "'" + trimmed;
+      }
+      let depth = 0;
+      let inQ = false;
+      for (let i = 1; i < formula.length; i += 1) {
+        const ch = formula.charAt(i);
+        if (ch === '"') {
+          inQ = !inQ;
+          continue;
+        }
+        if (inQ) continue;
+        if (ch === "(") depth += 1;
+        else if (ch === ")") {
+          depth -= 1;
+          if (depth < 0) depth = 0;
+        }
+      }
+      // On save: never auto-close unfinished Insert Function (=HOUR( → text).
+      // While editing: auto-close for convenience.
+      if (depth > 0) {
+        if (forSave) return "'" + trimmed;
+        formula += new Array(depth + 1).join(")");
+      }
+      if (inQ) return "'" + trimmed;
+      const body = formula.slice(1).trim();
+      if (/^=/.test(body) || /[,+\-*/&^=<>]$/.test(body) || /<=$|>=$|<>$/.test(body)) {
+        return "'" + trimmed;
+      }
+      if (!/^[A-Za-z_@(\-+0-9."]/.test(body)) {
+        return "'" + trimmed;
+      }
+      if (forSave) {
+        const emptyCall = /\b([A-Za-z_][A-Za-z0-9.]*)\s*\(\s*\)/g;
+        let m;
+        while ((m = emptyCall.exec(body))) {
+          if (!ZERO_ARG_FUNCS[String(m[1]).toUpperCase()]) {
+            return "'" + trimmed;
+          }
+        }
+      }
+      return formula;
+    }
+
+    function commitFormula() {
+      const val = sanitizeFormulaValue(
+        cellEditorOpen ? cellEditor.value : formula.value,
+        false
+      );
+      formula.value = val;
+      const cell = cellAt(editCell.r, editCell.c);
+      cell.v = val;
+      const keep = { r: editCell.r, c: editCell.c };
+      hideCellEditor();
+      disarmFormulaEdit();
+      noteChange(true);
+      renderSheet();
+      setSelection(keep.r, keep.c);
+    }
+
+    function cancelEdit() {
+      const cell = cellAt(editCell.r, editCell.c);
+      cell.v = editSnapshot;
+      hideCellEditor();
+      disarmFormulaEdit();
+      syncFormulaFromActive();
+      renderSheet();
+      setSelection(editCell.r, editCell.c);
     }
 
     function normSel(range) {
@@ -5300,7 +5445,311 @@
         const inRange = r >= n.r1 && r <= n.r2 && c >= n.c1 && c <= n.c2;
         td.classList.toggle("is-selected", inRange);
         td.classList.toggle("is-active", r === sel.r2 && c === sel.c2);
+        if (fillPreview) {
+          const pf = normSel(fillPreview);
+          const inFill =
+            r >= pf.r1 &&
+            r <= pf.r2 &&
+            c >= pf.c1 &&
+            c <= pf.c2 &&
+            !(r >= n.r1 && r <= n.r2 && c >= n.c1 && c <= n.c2);
+          td.classList.toggle("is-fill-preview", inFill);
+        } else {
+          td.classList.remove("is-fill-preview");
+        }
       });
+      placeFillHandle();
+    }
+
+    function placeFillHandle() {
+      if (
+        !fillHandle ||
+        cellEditorOpen ||
+        editing ||
+        formulaEditActive ||
+        fillDragging
+      ) {
+        fillHandle.hidden = true;
+        return;
+      }
+      const n = normSel(sel);
+      const td = table.querySelector(
+        'td[data-r="' + n.r2 + '"][data-c="' + n.c2 + '"]'
+      );
+      if (!td) {
+        fillHandle.hidden = true;
+        return;
+      }
+      const wrapRect = wrap.getBoundingClientRect();
+      const tdRect = td.getBoundingClientRect();
+      fillHandle.hidden = false;
+      fillHandle.style.left =
+        tdRect.right - wrapRect.left + wrap.scrollLeft - 4 + "px";
+      fillHandle.style.top =
+        tdRect.bottom - wrapRect.top + wrap.scrollTop - 4 + "px";
+    }
+
+    function placeCellEditor() {
+      const td = table.querySelector(
+        'td[data-r="' + editCell.r + '"][data-c="' + editCell.c + '"]'
+      );
+      if (!td) {
+        cellEditor.hidden = true;
+        return;
+      }
+      const wrapRect = wrap.getBoundingClientRect();
+      const tdRect = td.getBoundingClientRect();
+      cellEditor.hidden = false;
+      cellEditorOpen = true;
+      cellEditor.style.left =
+        tdRect.left - wrapRect.left + wrap.scrollLeft + "px";
+      cellEditor.style.top =
+        tdRect.top - wrapRect.top + wrap.scrollTop + "px";
+      cellEditor.style.width = Math.max(40, tdRect.width) + "px";
+      cellEditor.style.height = Math.max(22, tdRect.height) + "px";
+      const cell = cellAt(editCell.r, editCell.c);
+      const s = cell.s || {};
+      cellEditor.style.fontWeight = s.bold ? "700" : "";
+      cellEditor.style.fontStyle = s.italic ? "italic" : "";
+      cellEditor.style.fontSize = s.size ? s.size + "pt" : "0.88rem";
+      cellEditor.style.fontFamily = s.font || "inherit";
+      cellEditor.style.color = s.color
+        ? "#" + String(s.color).replace(/^#/, "")
+        : "";
+      cellEditor.style.textAlign = s.align || "left";
+      fillHandle.hidden = true;
+    }
+
+    function hideCellEditor() {
+      cellEditorOpen = false;
+      cellEditor.hidden = true;
+    }
+
+    function parseLooseNumber(raw) {
+      const t = String(raw == null ? "" : raw).trim();
+      if (!t || /^\s*=/.test(t)) return null;
+      if (!/^[+-]?(\d+(\.\d*)?|\.\d+)(%)?$/.test(t)) return null;
+      const pct = /%$/.test(t);
+      const n = Number(t.replace(/%$/, ""));
+      if (!Number.isFinite(n)) return null;
+      return pct ? n / 100 : n;
+    }
+
+    function parseTrailingNumber(raw) {
+      const t = String(raw == null ? "" : raw);
+      const m = /^(.*?)(\d+)(\D*)$/.exec(t);
+      if (!m) return null;
+      return { prefix: m[1], n: Number(m[2]), suffix: m[3] || "" };
+    }
+
+    function formatSeriesNumber(n, sample) {
+      const sampleText = String(sample == null ? "" : sample).trim();
+      if (/%$/.test(sampleText)) {
+        return String(Math.round(n * 1000) / 10) + "%";
+      }
+      if (
+        sampleText.indexOf(".") >= 0 &&
+        Math.abs(n - Math.round(n)) > 1e-9
+      ) {
+        const decimals = (sampleText.split(".")[1] || "").replace(/\D/g, "")
+          .length;
+        return n.toFixed(Math.min(6, Math.max(1, decimals)));
+      }
+      if (Math.abs(n - Math.round(n)) < 1e-9) return String(Math.round(n));
+      return String(Math.round(n * 1e6) / 1e6);
+    }
+
+    function adjustFormulaRefs(expr, dR, dC) {
+      return String(expr || "").replace(
+        /(\$?)([A-Za-z]+)(\$?)(\d+)/g,
+        function (_m, absC, col, absR, row) {
+          let c = 0;
+          const letters = col.toUpperCase();
+          for (let i = 0; i < letters.length; i += 1) {
+            c = c * 26 + (letters.charCodeAt(i) - 64);
+          }
+          c -= 1;
+          let r = Number(row) - 1;
+          if (!absC) c += dC;
+          if (!absR) r += dR;
+          if (c < 0) c = 0;
+          if (r < 0) r = 0;
+          return (absC || "") + colName(c) + (absR || "") + String(r + 1);
+        }
+      );
+    }
+
+    function buildFillSeries(seeds) {
+      const texts = seeds.map(function (s) {
+        return String(s == null ? "" : s);
+      });
+      if (!texts.length) return { kind: "copy", seeds: [""] };
+
+      if (texts.every(function (t) {
+        return /^\s*=/.test(t);
+      })) {
+        return { kind: "formula", seeds: texts };
+      }
+
+      const nums = texts.map(parseLooseNumber);
+      if (nums.every(function (n) {
+        return n != null;
+      })) {
+        let step = 1;
+        if (nums.length >= 2) {
+          step = nums[nums.length - 1] - nums[nums.length - 2];
+        }
+        return {
+          kind: "number",
+          seeds: texts,
+          nums: nums,
+          step: step,
+        };
+      }
+
+      const trailing = texts.map(parseTrailingNumber);
+      if (
+        trailing.every(function (t) {
+          return t != null;
+        }) &&
+        trailing.every(function (t) {
+          return (
+            t.prefix === trailing[0].prefix && t.suffix === trailing[0].suffix
+          );
+        })
+      ) {
+        let step = 1;
+        if (trailing.length >= 2) {
+          step = trailing[trailing.length - 1].n - trailing[trailing.length - 2].n;
+        }
+        return {
+          kind: "textnum",
+          seeds: texts,
+          parts: trailing,
+          step: step,
+        };
+      }
+
+      return { kind: "copy", seeds: texts };
+    }
+
+    function seriesValueAt(series, fillIndex, dR, dC) {
+      if (series.kind === "number") {
+        const last = series.nums[series.nums.length - 1];
+        const n = last + series.step * (fillIndex + 1);
+        return formatSeriesNumber(n, series.seeds[series.seeds.length - 1]);
+      }
+      if (series.kind === "textnum") {
+        const last = series.parts[series.parts.length - 1];
+        const n = last.n + series.step * (fillIndex + 1);
+        const rawNum = String(last.n);
+        let next = String(Math.max(0, Math.round(n)));
+        if (rawNum.length > next.length && /^0\d/.test(rawNum)) {
+          next = next.padStart(rawNum.length, "0");
+        }
+        return last.prefix + next + last.suffix;
+      }
+      if (series.kind === "formula") {
+        const src = series.seeds[fillIndex % series.seeds.length];
+        const block = series.seeds.length;
+        const cycle = Math.floor(fillIndex / block) + 1;
+        return adjustFormulaRefs(src, dR * cycle, dC * cycle);
+      }
+      return series.seeds[fillIndex % series.seeds.length];
+    }
+
+    function copyCellStyle(fromCell, toCell) {
+      toCell.s = Object.assign({}, (fromCell && fromCell.s) || {});
+    }
+
+    function applyAutoFill(source, target) {
+      const s = normSel(source);
+      const t = normSel(target);
+      const extDown = t.r2 - s.r2;
+      const extUp = s.r1 - t.r1;
+      const extRight = t.c2 - s.c2;
+      const extLeft = s.c1 - t.c1;
+      const maxExt = Math.max(extDown, extUp, extRight, extLeft);
+      if (maxExt <= 0) return;
+
+      if (extDown === maxExt) {
+        for (let c = s.c1; c <= s.c2; c += 1) {
+          const seeds = [];
+          const seedCells = [];
+          for (let r = s.r1; r <= s.r2; r += 1) {
+            const cell = cellAt(r, c);
+            seeds.push(cell.v);
+            seedCells.push(cell);
+          }
+          const series = buildFillSeries(seeds);
+          for (let i = 0; i < extDown; i += 1) {
+            const rr = s.r2 + 1 + i;
+            const targetCell = cellAt(rr, c);
+            const srcCell = seedCells[i % seedCells.length];
+            targetCell.v = seriesValueAt(series, i, 1, 0);
+            copyCellStyle(srcCell, targetCell);
+          }
+        }
+      } else if (extUp === maxExt) {
+        for (let c = s.c1; c <= s.c2; c += 1) {
+          const seeds = [];
+          const seedCells = [];
+          for (let r = s.r2; r >= s.r1; r -= 1) {
+            const cell = cellAt(r, c);
+            seeds.push(cell.v);
+            seedCells.push(cell);
+          }
+          const series = buildFillSeries(seeds);
+          for (let i = 0; i < extUp; i += 1) {
+            const rr = s.r1 - 1 - i;
+            const targetCell = cellAt(rr, c);
+            const srcCell = seedCells[i % seedCells.length];
+            targetCell.v = seriesValueAt(series, i, -1, 0);
+            copyCellStyle(srcCell, targetCell);
+          }
+        }
+      } else if (extRight === maxExt) {
+        for (let r = s.r1; r <= s.r2; r += 1) {
+          const seeds = [];
+          const seedCells = [];
+          for (let c = s.c1; c <= s.c2; c += 1) {
+            const cell = cellAt(r, c);
+            seeds.push(cell.v);
+            seedCells.push(cell);
+          }
+          const series = buildFillSeries(seeds);
+          for (let i = 0; i < extRight; i += 1) {
+            const cc = s.c2 + 1 + i;
+            const targetCell = cellAt(r, cc);
+            const srcCell = seedCells[i % seedCells.length];
+            targetCell.v = seriesValueAt(series, i, 0, 1);
+            copyCellStyle(srcCell, targetCell);
+          }
+        }
+      } else if (extLeft === maxExt) {
+        for (let r = s.r1; r <= s.r2; r += 1) {
+          const seeds = [];
+          const seedCells = [];
+          for (let c = s.c2; c >= s.c1; c -= 1) {
+            const cell = cellAt(r, c);
+            seeds.push(cell.v);
+            seedCells.push(cell);
+          }
+          const series = buildFillSeries(seeds);
+          for (let i = 0; i < extLeft; i += 1) {
+            const cc = s.c1 - 1 - i;
+            const targetCell = cellAt(r, cc);
+            const srcCell = seedCells[i % seedCells.length];
+            targetCell.v = seriesValueAt(series, i, 0, -1);
+            copyCellStyle(srcCell, targetCell);
+          }
+        }
+      }
+
+      noteChange(true);
+      fillPreview = null;
+      renderSheet();
+      setSelection(t.r1, t.c1, t.r2, t.c2);
     }
 
     function applyStyleToTd(td, cell) {
@@ -5362,6 +5811,10 @@
       formulaEditActive = false;
       formulaPointing = false;
       pointToken = null;
+      hideCellEditor();
+      fillDragging = false;
+      fillSource = null;
+      fillPreview = null;
       renderTabs();
       renderSheet();
     }
@@ -5378,16 +5831,6 @@
       const a = activeCorner();
       const cell = cellAt(a.r, a.c);
       formula.value = cell.v;
-    }
-
-    function commitFormula() {
-      const cell = cellAt(editCell.r, editCell.c);
-      cell.v = formula.value;
-      const keep = { r: editCell.r, c: editCell.c };
-      disarmFormulaEdit();
-      noteChange(true);
-      renderSheet();
-      setSelection(keep.r, keep.c);
     }
 
     function renderTabs() {
@@ -5482,16 +5925,7 @@
       table.appendChild(body);
       paintSelection();
       applyZoom();
-    }
-
-    function beginEdit() {
-      formulaPointing = false;
-      pointToken = null;
-      editCell = { r: sel.r2, c: sel.c2 };
-      editing = true;
-      formulaEditActive = /^\s*=/.test(String(formula.value || cellAt(editCell.r, editCell.c).v || ""));
-      formula.focus();
-      formula.select();
+      if (cellEditorOpen) placeCellEditor();
     }
 
     function applyStylePatch(patch) {
@@ -5890,13 +6324,13 @@
             applyStylePatch({ valign: "bottom" });
           }),
           el("div", "oe-excel-mini-sep"),
-          ribBtn("L", "Align Left", function () {
+          ribBtn("L", "Align Left (Ctrl+L)", function () {
             applyStylePatch({ align: "left" });
           }, "oe-excel-btn-sq"),
-          ribBtn("C", "Center", function () {
+          ribBtn("C", "Center (Ctrl+E)", function () {
             applyStylePatch({ align: "center" });
           }, "oe-excel-btn-sq"),
-          ribBtn("R", "Align Right", function () {
+          ribBtn("R", "Align Right (Ctrl+R)", function () {
             applyStylePatch({ align: "right" });
           }, "oe-excel-btn-sq"),
         ],
@@ -6625,14 +7059,23 @@
     }
 
     function onPointerDown(evt) {
+      if (
+        evt.target === fillHandle ||
+        (evt.target && evt.target.closest && evt.target.closest(".oe-fill-handle"))
+      ) {
+        return;
+      }
+      if (evt.target === cellEditor) return;
       const hit = cellFromEventTarget(evt.target);
       if (!hit) return;
       if (evt.pointerType === "mouse" && evt.button != null && evt.button !== 0) return;
 
       // Formula pointing: type =SUM( then click/drag cells → insert live range
-      const formulaText = String(formula.value || "");
+      const formulaText = String(
+        (cellEditorOpen ? cellEditor.value : formula.value) || ""
+      );
       const wantPoint =
-        (formulaEditActive || editing || document.activeElement === formula) &&
+        (formulaEditActive || editing || document.activeElement === formula || document.activeElement === cellEditor) &&
         /^\s*=/.test(formulaText);
 
       if (wantPoint) {
@@ -6654,7 +7097,9 @@
         return;
       }
 
-      disarmFormulaEdit();
+      if (editing || formulaEditActive || cellEditorOpen) {
+        commitFormula();
+      }
       selecting = true;
       anchor = { r: hit.r, c: hit.c };
       if (evt.shiftKey) {
@@ -6669,6 +7114,7 @@
     }
 
     function onPointerMove(evt) {
+      if (fillDragging) return;
       if (!selecting) return;
       let hit = cellFromEventTarget(evt.target);
       if (!hit) {
@@ -6684,6 +7130,7 @@
     }
 
     function onPointerUp() {
+      if (fillDragging) return;
       selecting = false;
       if (formulaPointing || formulaEditActive) {
         window.setTimeout(function () {
@@ -6701,12 +7148,103 @@
     wrap.addEventListener("pointermove", onPointerMove);
     wrap.addEventListener("pointerup", onPointerUp);
     wrap.addEventListener("pointercancel", onPointerUp);
+    wrap.addEventListener("scroll", function () {
+      placeFillHandle();
+      if (cellEditorOpen) placeCellEditor();
+    });
 
     table.addEventListener("dblclick", function (evt) {
       const hit = cellFromEventTarget(evt.target);
       if (!hit) return;
-      setSelection(hit.r, hit.c);
-      beginEdit();
+      evt.preventDefault();
+      evt.stopPropagation();
+      beginEdit({ r: hit.r, c: hit.c });
+    });
+
+    fillHandle.addEventListener(
+      "pointerdown",
+      function (evt) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        if (typeof evt.stopImmediatePropagation === "function") {
+          evt.stopImmediatePropagation();
+        }
+        if (evt.pointerType === "mouse" && evt.button != null && evt.button !== 0) {
+          return;
+        }
+        if (editing || cellEditorOpen) commitFormula();
+        fillDragging = true;
+        selecting = false;
+        fillSource = JSON.parse(JSON.stringify(normSel(sel)));
+        fillPreview = null;
+        fillHandle.classList.add("is-dragging");
+        try {
+          wrap.setPointerCapture(evt.pointerId);
+        } catch (_e) {}
+      },
+      true
+    );
+
+    function onFillPointerMove(evt) {
+      if (!fillDragging || !fillSource) return;
+      let hit = cellFromEventTarget(evt.target);
+      if (!hit) {
+        const elAt = document.elementFromPoint(evt.clientX, evt.clientY);
+        hit = cellFromEventTarget(elAt);
+      }
+      if (!hit) return;
+      const s = fillSource;
+      // Lock to one axis: prefer the larger delta from the selection corner.
+      const dR = hit.r >= s.r1 && hit.r <= s.r2 ? 0 : hit.r < s.r1 ? hit.r - s.r1 : hit.r - s.r2;
+      const dC = hit.c >= s.c1 && hit.c <= s.c2 ? 0 : hit.c < s.c1 ? hit.c - s.c1 : hit.c - s.c2;
+      let preview;
+      if (Math.abs(dR) >= Math.abs(dC)) {
+        preview = {
+          r1: Math.min(s.r1, hit.r),
+          c1: s.c1,
+          r2: Math.max(s.r2, hit.r),
+          c2: s.c2,
+        };
+      } else {
+        preview = {
+          r1: s.r1,
+          c1: Math.min(s.c1, hit.c),
+          r2: s.r2,
+          c2: Math.max(s.c2, hit.c),
+        };
+      }
+      fillPreview = preview;
+      // Keep original selection highlight; paint fill preview separately.
+      sel = { r1: s.r1, c1: s.c1, r2: s.r2, c2: s.c2 };
+      paintSelection();
+    }
+
+    function onFillPointerUp(evt) {
+      if (!fillDragging) return;
+      fillDragging = false;
+      fillHandle.classList.remove("is-dragging");
+      const source = fillSource;
+      const target = fillPreview;
+      fillSource = null;
+      fillPreview = null;
+      if (source && target) {
+        applyAutoFill(source, target);
+      } else {
+        paintSelection();
+      }
+      try {
+        if (evt && evt.pointerId != null) wrap.releasePointerCapture(evt.pointerId);
+      } catch (_e) {}
+    }
+
+    wrap.addEventListener("pointermove", function (evt) {
+      if (fillDragging) onFillPointerMove(evt);
+    });
+    wrap.addEventListener("pointerup", function (evt) {
+      if (fillDragging) onFillPointerUp(evt);
+    });
+    wrap.addEventListener("pointercancel", function (evt) {
+      if (fillDragging) onFillPointerUp(evt);
     });
 
     // Context menu retained / enhanced
@@ -6765,6 +7303,9 @@
     formula.addEventListener("focus", function () {
       editing = true;
       if (!formulaPointing) editCell = { r: sel.r2, c: sel.c2 };
+      if (!cellEditorOpen) {
+        editSnapshot = String(cellAt(editCell.r, editCell.c).v || "");
+      }
       armFormulaEdit();
     });
     formula.addEventListener("input", function () {
@@ -6773,6 +7314,7 @@
       pointToken = null;
       formulaEditActive = /^\s*=/.test(String(formula.value || ""));
       if (editCell.r == null) editCell = { r: sel.r2, c: sel.c2 };
+      if (cellEditorOpen) cellEditor.value = formula.value;
       mirrorFormulaToEditCell();
     });
     formula.addEventListener("keydown", function (e) {
@@ -6783,9 +7325,7 @@
         setSelection(Math.min(editCell.r + 1, (rows.length || 1) - 1), editCell.c);
       } else if (e.key === "Escape") {
         e.preventDefault();
-        disarmFormulaEdit();
-        syncFormulaFromActive();
-        renderSheet();
+        cancelEdit();
       } else if (
         e.key === "ArrowUp" ||
         e.key === "ArrowDown" ||
@@ -6828,13 +7368,83 @@
         }, 0);
       }
     });
+
+    cellEditor.addEventListener("input", function () {
+      editing = true;
+      formulaPointing = false;
+      pointToken = null;
+      formula.value = cellEditor.value;
+      formulaEditActive = /^\s*=/.test(String(cellEditor.value || ""));
+      mirrorFormulaToEditCell();
+    });
+    cellEditor.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitFormula();
+        const rows = sheets[active];
+        setSelection(Math.min(editCell.r + 1, (rows.length || 1) - 1), editCell.c);
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        commitFormula();
+        const rows = sheets[active];
+        const maxC = rows[0].length - 1;
+        const nextC = e.shiftKey
+          ? Math.max(0, editCell.c - 1)
+          : Math.min(maxC, editCell.c + 1);
+        setSelection(editCell.r, nextC);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cancelEdit();
+      } else if (
+        (e.key === "ArrowUp" ||
+          e.key === "ArrowDown" ||
+          e.key === "ArrowLeft" ||
+          e.key === "ArrowRight") &&
+        isFormulaMode()
+      ) {
+        // Allow formula pointing from in-cell editor via arrows at end
+        const caret = cellEditor.selectionStart;
+        const atEnd = caret === cellEditor.value.length;
+        if (!atEnd) return;
+        e.preventDefault();
+        formula.value = cellEditor.value;
+        const a = formulaPointing ? activeCorner() : { r: editCell.r, c: editCell.c };
+        const rows = sheets[active];
+        const maxR = rows.length - 1;
+        const maxC = rows[0].length - 1;
+        const d = {
+          ArrowUp: [-1, 0],
+          ArrowDown: [1, 0],
+          ArrowLeft: [0, -1],
+          ArrowRight: [0, 1],
+        }[e.key];
+        const nr = Math.max(0, Math.min(maxR, a.r + d[0]));
+        const nc = Math.max(0, Math.min(maxC, a.c + d[1]));
+        if (!formulaPointing) {
+          formulaPointing = true;
+          pointToken = null;
+          anchor = { r: nr, c: nc };
+        }
+        if (e.shiftKey) setSelection(anchor.r, anchor.c, nr, nc, { skipFormulaSync: true });
+        else {
+          anchor = { r: nr, c: nc };
+          setSelection(nr, nc, nr, nc, { skipFormulaSync: true });
+        }
+        applyPointRange(sel);
+        cellEditor.value = formula.value;
+      }
+    });
+    cellEditor.addEventListener("mousedown", function (e) {
+      e.stopPropagation();
+    });
+    cellEditor.addEventListener("pointerdown", function (e) {
+      e.stopPropagation();
+    });
     fxEnter.addEventListener("click", function () {
       commitFormula();
     });
     fxCancel.addEventListener("click", function () {
-      disarmFormulaEdit();
-      syncFormulaFromActive();
-      renderSheet();
+      cancelEdit();
     });
 
     function onKeyDown(e) {
@@ -6842,7 +7452,10 @@
       const mod = e.ctrlKey || e.metaKey;
       const key = (e.key || "").toLowerCase();
       const tag = (e.target && e.target.tagName) || "";
-      const inFormula = e.target === formula || e.target === nameBox;
+      const inFormula =
+        e.target === formula ||
+        e.target === nameBox ||
+        e.target === cellEditor;
 
       if (e.key === "F9") {
         e.preventDefault();
@@ -6889,6 +7502,21 @@
         toggleStyleFlag("underline");
         return;
       }
+      if (mod && key === "l") {
+        e.preventDefault();
+        applyStylePatch({ align: "left" });
+        return;
+      }
+      if (mod && key === "e") {
+        e.preventDefault();
+        applyStylePatch({ align: "center" });
+        return;
+      }
+      if (mod && key === "r") {
+        e.preventDefault();
+        applyStylePatch({ align: "right" });
+        return;
+      }
       if (mod && key === "f") {
         e.preventDefault();
         findInSheet();
@@ -6924,7 +7552,7 @@
       }
       if (e.key === "Enter") {
         e.preventDefault();
-        if (editing) commitFormula();
+        if (editing || cellEditorOpen) commitFormula();
         setSelection(
           e.shiftKey ? a.r : Math.min(a.r + 1, maxR),
           a.c,
@@ -6961,21 +7589,8 @@
 
       // Type to overwrite active cell (including "=" to start a formula)
       if (!mod && e.key && e.key.length === 1) {
-        editCell = { r: a.r, c: a.c };
-        const cell = cellAt(a.r, a.c);
-        cell.v = e.key;
-        formula.value = cell.v;
-        editing = true;
-        formulaEditActive = e.key === "=" || /^\s*=/.test(cell.v);
-        formulaPointing = false;
-        pointToken = null;
-        noteChange(false);
-        renderSheet();
-        formula.focus();
-        try {
-          formula.setSelectionRange(formula.value.length, formula.value.length);
-        } catch (_e) {}
         e.preventDefault();
+        beginEdit({ replaceWith: e.key, caretEnd: true });
       }
     }
 
@@ -7000,9 +7615,19 @@
         hideSheetMenu();
       },
       getPayload: function () {
+        const cleaned = {};
+        Object.keys(sheets).forEach(function (name) {
+          cleaned[name] = (sheets[name] || []).map(function (row) {
+            return (row || []).map(function (cell) {
+              const item = normalizeSheetCell(cell);
+              item.v = sanitizeFormulaValue(item.v, true);
+              return item;
+            });
+          });
+        });
         return {
           kind: "xlsx",
-          sheets: sheets,
+          sheets: cleaned,
           sheet_meta: sheetMeta,
           named_ranges: namedRanges,
           active_sheet: active,

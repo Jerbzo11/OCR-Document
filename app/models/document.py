@@ -48,6 +48,11 @@ class Document(Base):
         nullable=False,
     )
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
 
     owner = relationship("User", back_populates="documents")
     folder = relationship("Folder", back_populates="documents")

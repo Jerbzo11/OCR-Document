@@ -125,6 +125,8 @@ def list_documents(
     user: User,
     favorites_only: bool = False,
     folder_id: int | None | object = ...,
+    *,
+    trashed_only: bool = False,
 ) -> list[Document]:
     """
     List documents for a user.
@@ -135,6 +137,10 @@ def list_documents(
       - int: only that folder
     """
     query = db.query(Document).filter(Document.user_id == user.id)
+    if trashed_only:
+        query = query.filter(Document.deleted_at.is_not(None))
+    else:
+        query = query.filter(Document.deleted_at.is_(None))
     if favorites_only:
         query = query.filter(Document.is_favorite.is_(True))
     if folder_id is not ...:
@@ -142,15 +148,21 @@ def list_documents(
             query = query.filter(Document.folder_id.is_(None))
         else:
             query = query.filter(Document.folder_id == folder_id)
-    return query.order_by(Document.created_at.desc()).all()
+    order_col = Document.deleted_at.desc() if trashed_only else Document.created_at.desc()
+    return query.order_by(order_col).all()
 
 
-def get_user_document(db: Session, user: User, document_id: int) -> Document | None:
-    return (
-        db.query(Document)
-        .filter(Document.id == document_id, Document.user_id == user.id)
-        .first()
-    )
+def get_user_document(
+    db: Session,
+    user: User,
+    document_id: int,
+    *,
+    include_trashed: bool = False,
+) -> Document | None:
+    query = db.query(Document).filter(Document.id == document_id, Document.user_id == user.id)
+    if not include_trashed:
+        query = query.filter(Document.deleted_at.is_(None))
+    return query.first()
 
 
 def search_documents(
@@ -167,6 +179,7 @@ def search_documents(
     term = f"%{q}%"
     filters = [
         Document.user_id == user.id,
+        Document.deleted_at.is_(None),
         or_(
             Document.original_filename.ilike(term),
             and_(
@@ -250,15 +263,21 @@ def search_suggestions(
     query: str,
     limit: int = 10,
     favorites_only: bool = False,
+    type_filter: str | None = None,
 ) -> list[dict]:
     """
     Autocomplete from uploaded filenames and OCR/extracted content keywords.
     """
+    from app.services.file_type_filter import filter_documents_by_type, matches_type_filter
+
     q = query.strip()
     if len(q) < 1:
         return []
 
-    documents = list_documents(db, user, favorites_only=favorites_only)
+    documents = filter_documents_by_type(
+        list_documents(db, user, favorites_only=favorites_only),
+        type_filter,
+    )
     q_lower = q.lower()
     suggestions: list[dict] = []
     seen: set[str] = set()
@@ -302,6 +321,7 @@ def search_suggestions(
         .join(Document, Document.id == DocumentPage.document_id)
         .filter(
             Document.user_id == user.id,
+            Document.deleted_at.is_(None),
             Document.status == DocumentStatus.READY.value,
             DocumentPage.content.ilike(term),
         )
@@ -310,6 +330,8 @@ def search_suggestions(
         page_query = page_query.filter(Document.is_favorite.is_(True))
 
     for page, doc in page_query.limit(40).all():
+        if not matches_type_filter(doc, type_filter):
+            continue
         for hit in _content_keyword_hits(page.content or "", q, limit=2):
             add(hit, hit, "content", doc.id)
             # Also suggest searching the filename when content matches
@@ -327,7 +349,52 @@ def search_suggestions(
     return suggestions[:limit]
 
 
+def soft_delete_document(db: Session, user: User, document: Document) -> None:
+    """Move a document to Trash (reversible until permanently deleted)."""
+    if document.user_id != user.id:
+        return
+    if document.deleted_at is not None:
+        return
+    document.deleted_at = datetime.now(timezone.utc)
+    db.commit()
+
+
+def restore_document(db: Session, user: User, document: Document) -> None:
+    """Restore a trashed document back into My Documents."""
+    if document.user_id != user.id or document.deleted_at is None:
+        return
+    if document.folder_id is not None:
+        from app.services import folder_service
+
+        folder = folder_service.get_user_folder(
+            db, user, document.folder_id, include_trashed=True
+        )
+        if folder is None or folder.deleted_at is not None:
+            document.folder_id = None
+    document.deleted_at = None
+    db.commit()
+
+
+def list_trash_documents(db: Session, user: User) -> list[Document]:
+    """Documents in Trash that were deleted on their own (not via parent folder)."""
+    from app.models.folder import Folder
+
+    rows = (
+        db.query(Document)
+        .outerjoin(Folder, Folder.id == Document.folder_id)
+        .filter(
+            Document.user_id == user.id,
+            Document.deleted_at.is_not(None),
+            or_(Document.folder_id.is_(None), Folder.deleted_at.is_(None)),
+        )
+        .order_by(Document.deleted_at.desc())
+        .all()
+    )
+    return rows
+
+
 def delete_document(db: Session, user: User, document: Document) -> None:
+    """Permanently delete a document and its stored files."""
     version_paths = [
         settings.upload_dir / str(document.user_id) / v.stored_filename
         for v in (document.versions or [])

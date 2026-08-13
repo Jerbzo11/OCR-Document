@@ -73,6 +73,240 @@ def _px_to_excel_row_height(px) -> float | None:
     return max(10.0, round(value * 72 / 96, 2))
 
 
+def _safe_rgb_hex(color) -> str | None:
+    raw = str(color or "").strip().lstrip("#").upper()
+    if len(raw) == 8 and all(ch in "0123456789ABCDEF" for ch in raw):
+        raw = raw[2:]
+    if len(raw) == 6 and all(ch in "0123456789ABCDEF" for ch in raw):
+        return raw
+    return None
+
+
+def _formula_parens_balanced(expr: str) -> bool:
+    depth = 0
+    in_str = False
+    for ch in expr:
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if in_str:
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0 and not in_str
+
+
+def _auto_close_formula_parens(formula: str) -> str:
+    body = formula[1:] if formula.startswith("=") else formula
+    depth = 0
+    in_str = False
+    for ch in body:
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if in_str:
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+    if depth <= 0:
+        return formula
+    return formula + (")" * depth)
+
+
+def _normalize_xlsx_cell_text(value) -> str:
+    if value is None:
+        return ""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+    # Strip illegal XML control chars (keep tab/newline).
+    return "".join(ch for ch in text if ord(ch) >= 32 or ch in "\t\n")
+
+
+def _set_cell_plain_string(target, text: str) -> None:
+    """Force a literal string even if text looks like a formula (=...)."""
+    from openpyxl.cell.cell import TYPE_STRING
+
+    # openpyxl promotes values starting with "=" to formulas when using .value=
+    # set_explicit_value keeps them as shared/inline strings for Excel.
+    setter = getattr(target, "set_explicit_value", None)
+    if callable(setter):
+        setter(text, TYPE_STRING)
+        return
+    target._value = text
+    target.data_type = TYPE_STRING
+
+
+# Excel functions that are valid with zero arguments.
+_ZERO_ARG_FUNCS = frozenset(
+    {
+        "NOW",
+        "TODAY",
+        "RAND",
+        "PI",
+        "TRUE",
+        "FALSE",
+        "NA",
+        "SHEET",
+        "SHEETS",
+    }
+)
+
+
+def _is_excel_safe_formula(formula: str) -> bool:
+    """
+    Conservative check so desktop Excel won't repair-remove the formula record.
+    Incomplete ops like '=A1+' or '==SUM(A1)' cause: Removed Records: Formula.
+    """
+    import re
+
+    if not formula.startswith("="):
+        return False
+    body = formula[1:].strip()
+    if not body or body.startswith("="):
+        return False
+    if not _formula_parens_balanced(formula):
+        return False
+    # Trailing incomplete tokens
+    if re.search(r"[,+\-*/&^=<>]$", body):
+        return False
+    if body.endswith(("<=", ">=", "<>")):
+        return False
+    # Must start like a normal Excel expression
+    if not re.match(r'^[A-Za-z_@(\-+0-9."]', body):
+        return False
+    # Disallow characters that commonly break OOXML formula parts
+    if any(ord(ch) < 32 for ch in body):
+        return False
+    # HOUR()/SUM() empty calls (except true zero-arg funcs) often come from
+    # unfinished Insert Function (=HOUR() and trip Excel repair on some builds.
+    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9.]*)\s*\(\s*\)", body):
+        if match.group(1).upper() not in _ZERO_ARG_FUNCS:
+            return False
+    return True
+
+
+def _sanitize_xlsx_package(data: bytes) -> bytes:
+    """
+    Post-process openpyxl output for desktop Excel compatibility.
+
+    openpyxl 3.1 always writes empty <v></v> after formulas; Excel LTSC may treat
+    that as unreadable content and remove formula records on open.
+    """
+    import re
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    empty_call_re = re.compile(
+        r"(<c\b[^>]*>)\s*<f(?:\s[^>]*)?>([^<]*)</f>\s*(?:<v[^>]*>.*?</v>|<v\s*/>)?",
+        re.IGNORECASE | re.DOTALL,
+    )
+
+    def _fix_sheet_xml(text: str) -> str:
+        text = text.replace("<v></v>", "").replace("<v/>", "")
+
+        def _cell_repl(match: re.Match) -> str:
+            open_tag, formula = match.group(1), (match.group(2) or "").strip()
+            formula_eq = formula if formula.startswith("=") else "=" + formula
+
+            def _as_inline_text(shown: str) -> str:
+                open_fixed = re.sub(r'\s+t="[^"]*"', "", open_tag)
+                if open_fixed.endswith(">"):
+                    open_fixed = open_fixed[:-1] + ' t="inlineStr">'
+                return f"{open_fixed}<is><t>{escape(shown)}</t></is>"
+
+            # Unfinished / empty-arg calls that Excel often strips on repair.
+            bare = re.fullmatch(
+                r"([A-Za-z_][A-Za-z0-9.]*)\(\)",
+                formula,
+            )
+            if bare and bare.group(1).upper() not in _ZERO_ARG_FUNCS:
+                return _as_inline_text(formula_eq)
+            if not _formula_parens_balanced(formula_eq) or formula.endswith(
+                (",", "+", "-", "*", "/", "^", "&", "=", "<", ">")
+            ):
+                return _as_inline_text(formula_eq)
+            # Keep valid formula; empty <v> already stripped above.
+            return f"{open_tag}<f>{formula}</f>"
+
+        return empty_call_re.sub(_cell_repl, text)
+
+    src = zipfile.ZipFile(io.BytesIO(data), "r")
+    out_buf = io.BytesIO()
+    try:
+        with zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                raw = src.read(info.filename)
+                name = info.filename.replace("\\", "/")
+                if name.startswith("xl/worksheets/") and name.endswith(".xml"):
+                    text = raw.decode("utf-8", errors="replace")
+                    raw = _fix_sheet_xml(text).encode("utf-8")
+                elif name.endswith(".rels"):
+                    text = raw.decode("utf-8", errors="replace")
+                    # Prefer package-relative targets over absolute /xl/... paths.
+                    text = re.sub(
+                        r'Target="/xl/([^"]+)"',
+                        r'Target="\1"',
+                        text,
+                    )
+                    raw = text.encode("utf-8")
+                new_info = zipfile.ZipInfo(filename=info.filename, date_time=info.date_time)
+                new_info.compress_type = zipfile.ZIP_DEFLATED
+                new_info.external_attr = info.external_attr
+                dst.writestr(new_info, raw)
+    finally:
+        src.close()
+    return out_buf.getvalue()
+
+
+def _assign_xlsx_cell_value(target, value) -> None:
+    """
+    Write a cell value safely for desktop Excel.
+
+    Incomplete/invalid formulas are stored as plain text so Excel does not show
+    'Removed Records: Formula from /xl/worksheets/...' repair dialogs.
+    """
+    text = _normalize_xlsx_cell_text(value)
+    if text.strip() == "":
+        target.value = None
+        return
+
+    stripped = text.strip()
+    # Leading apostrophe = force text (Excel / our editor convention)
+    if stripped.startswith("'"):
+        _set_cell_plain_string(target, stripped[1:])
+        return
+
+    if stripped.startswith("="):
+        formula = " ".join(stripped.split())
+        # Never auto-close on save — unfinished =HOUR( must stay text, not HOUR().
+        if _is_excel_safe_formula(formula):
+            target.value = formula
+            return
+        _set_cell_plain_string(target, stripped)
+        return
+
+    compact = stripped
+    try:
+        neg = compact.startswith("-")
+        body = compact[1:] if neg else compact
+        if body and body.replace(".", "", 1).isdigit():
+            if body.count(".") > 1:
+                target.value = text
+            elif "." in body:
+                target.value = float(compact)
+            else:
+                target.value = int(compact)
+            return
+    except Exception:
+        pass
+    target.value = text
+
+
 def get_editor_payload(document: Document) -> dict:
     kind = preview_service.preview_kind(document)
     path = _path(document)
@@ -131,7 +365,13 @@ def get_editor_payload(document: Document) -> dict:
             if value is None:
                 text = ""
             else:
-                text = str(value)
+                # ArrayFormula / special formula objects
+                ref_text = getattr(value, "text", None) or getattr(value, "ref", None)
+                if isinstance(ref_text, str) and ref_text.strip():
+                    text = ref_text if ref_text.lstrip().startswith("=") else "=" + ref_text
+                else:
+                    text = str(value)
+                text = "".join(ch for ch in text if ord(ch) >= 32 or ch in "\t\n")
             style: dict = {}
             font = cell.font
             if font is not None:
@@ -349,19 +589,8 @@ def build_bytes_from_payload(document: Document, payload: dict) -> tuple[bytes, 
                     if isinstance(cell, dict):
                         value = cell.get("v", "")
                         style = cell.get("s") if isinstance(cell.get("s"), dict) else {}
-                    text = "" if value is None else str(value)
                     target = ws.cell(row=r_idx, column=c_idx)
-                    if text.startswith("="):
-                        target.value = text
-                    else:
-                        # Keep numeric-looking plain values as numbers when possible.
-                        try:
-                            if text.strip() != "" and text.strip().replace(".", "", 1).isdigit():
-                                target.value = float(text) if "." in text else int(text)
-                            else:
-                                target.value = text
-                        except Exception:
-                            target.value = text
+                    _assign_xlsx_cell_value(target, value)
                     if style:
                         font_kwargs = {}
                         if style.get("bold"):
@@ -376,27 +605,46 @@ def build_bytes_from_payload(document: Document, payload: dict) -> tuple[bytes, 
                             except (TypeError, ValueError):
                                 pass
                         if style.get("font"):
-                            font_kwargs["name"] = str(style["font"])
-                        if style.get("color"):
-                            font_kwargs["color"] = str(style["color"]).lstrip("#")
+                            font_kwargs["name"] = str(style["font"])[:64]
+                        color = _safe_rgb_hex(style.get("color"))
+                        if color:
+                            font_kwargs["color"] = color
                         if font_kwargs:
                             target.font = Font(**font_kwargs)
-                        if style.get("fill"):
-                            fill = str(style["fill"]).lstrip("#")
+                        fill = _safe_rgb_hex(style.get("fill"))
+                        if fill:
                             target.fill = PatternFill(
                                 fill_type="solid", fgColor=fill
                             )
                         align_kwargs = {}
-                        if style.get("align"):
-                            align_kwargs["horizontal"] = str(style["align"])
-                        if style.get("valign"):
-                            align_kwargs["vertical"] = str(style["valign"])
+                        align = str(style.get("align") or "").lower()
+                        if align in {
+                            "left",
+                            "center",
+                            "right",
+                            "general",
+                            "justify",
+                            "fill",
+                            "distributed",
+                        }:
+                            align_kwargs["horizontal"] = align
+                        valign = str(style.get("valign") or "").lower()
+                        if valign in {
+                            "top",
+                            "center",
+                            "bottom",
+                            "justify",
+                            "distributed",
+                        }:
+                            align_kwargs["vertical"] = valign
                         if style.get("wrap"):
                             align_kwargs["wrap_text"] = True
                         if align_kwargs:
                             target.alignment = Alignment(**align_kwargs)
                         if style.get("numFmt"):
-                            target.number_format = str(style["numFmt"])
+                            fmt = str(style["numFmt"])[:64]
+                            if fmt and fmt.lower() != "general":
+                                target.number_format = fmt
             meta = sheet_meta.get(name) if isinstance(sheet_meta.get(name), dict) else {}
             col_widths = meta.get("colWidths") if isinstance(meta.get("colWidths"), dict) else {}
             row_heights = meta.get("rowHeights") if isinstance(meta.get("rowHeights"), dict) else {}
@@ -441,7 +689,8 @@ def build_bytes_from_payload(document: Document, payload: dict) -> tuple[bytes, 
                     continue
         buf = io.BytesIO()
         wb.save(buf)
-        return buf.getvalue(), (
+        data = _sanitize_xlsx_package(buf.getvalue())
+        return data, (
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
 

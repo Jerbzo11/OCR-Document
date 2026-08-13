@@ -36,10 +36,10 @@
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.8 6.4 20.2l1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg>
         Favorites
       </a>
-      <span class="nav-item is-disabled" title="Coming soon">
+      <a class="nav-item {% if active_nav == 'trash' %}is-active{% endif %}" href="/trash">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
         Trash
-      </span>
+      </a>
     </nav>
 
     <div class="sidebar-footer">
@@ -200,16 +200,16 @@
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.8 6.4 20.2l1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg>
       <span>Favorites</span>
     </a>
-    <span class="bottom-nav-item is-disabled" title="Coming soon">
+    <a class="bottom-nav-item {% if active_nav == 'trash' %}is-active{% endif %}" href="/trash">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
       <span>Trash</span>
-    </span>
+    </a>
   </nav>
 </div>
 {% if user is defined and user %}
 <input type="file" id="profile-avatar-input" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
 {% endif %}
-<script src="/static/js/search_suggest.js"></script>
+<script src="/static/js/search_suggest.js?v=type1"></script>
 <script src="/static/js/notifications.js?v=notif3"></script>
 <script src="/static/js/mobile_nav.js?v=mobile1"></script>
 <script src="/static/js/profile_menu.js?v=profile2"></script>

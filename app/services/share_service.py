@@ -78,7 +78,11 @@ def user_can_access_document(db: Session, user: User, document_id: int) -> Docum
     if owned is not None:
         return owned
     share = get_share_for_recipient(db, user, document_id)
-    return share.document if share is not None else None
+    if share is None or share.document is None:
+        return None
+    if share.document.deleted_at is not None:
+        return None
+    return share.document
 
 
 def user_can_comment(db: Session, user: User, document_id: int) -> Document | None:
@@ -194,11 +198,15 @@ def revoke_share(db: Session, owner: User, share_id: int) -> bool:
 def list_shared_with_me(db: Session, user: User) -> list[DocumentShare]:
     return (
         db.query(DocumentShare)
+        .join(Document, Document.id == DocumentShare.document_id)
         .options(
             joinedload(DocumentShare.document).joinedload(Document.owner),
             joinedload(DocumentShare.shared_by),
         )
-        .filter(DocumentShare.shared_with_user_id == user.id)
+        .filter(
+            DocumentShare.shared_with_user_id == user.id,
+            Document.deleted_at.is_(None),
+        )
         .order_by(DocumentShare.created_at.desc())
         .all()
     )
@@ -220,6 +228,7 @@ def search_shared_with_me(db: Session, user: User, query: str) -> list[DocumentS
         )
         .filter(
             DocumentShare.shared_with_user_id == user.id,
+            Document.deleted_at.is_(None),
             or_(
                 Document.original_filename.ilike(term),
                 User.username.ilike(term),
@@ -239,7 +248,15 @@ def search_shared_with_me(db: Session, user: User, query: str) -> list[DocumentS
     )
 
 
-def search_shared_suggestions(db: Session, user: User, query: str, limit: int = 10) -> list[dict]:
+def search_shared_suggestions(
+    db: Session,
+    user: User,
+    query: str,
+    limit: int = 10,
+    type_filter: str | None = None,
+) -> list[dict]:
+    from app.services.file_type_filter import matches_type_filter
+
     q = (query or "").strip()
     if len(q) < 1:
         return []
@@ -262,6 +279,8 @@ def search_shared_suggestions(db: Session, user: User, query: str, limit: int = 
     shares = list_shared_with_me(db, user)
     for share in shares:
         doc = share.document
+        if doc is None or not matches_type_filter(doc, type_filter):
+            continue
         name = doc.original_filename or ""
         add(name, name, "file", doc.id)
         if share.shared_by:
@@ -274,6 +293,7 @@ def search_shared_suggestions(db: Session, user: User, query: str, limit: int = 
         .join(DocumentShare, DocumentShare.document_id == Document.id)
         .filter(
             DocumentShare.shared_with_user_id == user.id,
+            Document.deleted_at.is_(None),
             Document.status == DocumentStatus.READY.value,
             DocumentPage.content.ilike(term),
         )
@@ -281,6 +301,8 @@ def search_shared_suggestions(db: Session, user: User, query: str, limit: int = 
         .all()
     )
     for page, doc in pages:
+        if not matches_type_filter(doc, type_filter):
+            continue
         for hit in document_service._content_keyword_hits(page.content or "", q, limit=2):
             add(hit, hit, "content", doc.id)
             add(doc.original_filename, doc.original_filename, "file", doc.id)

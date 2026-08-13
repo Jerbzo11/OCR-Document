@@ -1,0 +1,80 @@
+{% extends "app_shell.html" %}
+{% from "macros.html" import documents_table %}
+{% block content %}
+<section class="page-title-row">
+  <div>
+    <h1 class="with-icon">
+      <span class="title-star" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+      </span>
+      Trash
+    </h1>
+    <p class="subtitle">Removed files and folders. Deleting here permanently removes them.</p>
+  </div>
+</section>
+
+<section class="stats-grid">
+  <article class="stat-card">
+    <div class="stat-icon purple">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Items in Trash</span>
+      <strong class="stat-value">{{ trash_stats.total_items }}</strong>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon blue">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Storage Used</span>
+      <strong class="stat-value">{{ trash_stats.storage_used_label }}</strong>
+      <span class="stat-hint">In trash files</span>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon green">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Folders</span>
+      <strong class="stat-value">{{ trash_stats.folder_count }}</strong>
+      <span class="stat-hint">{{ trash_stats.file_count }} file{{ 's' if trash_stats.file_count != 1 else '' }}</span>
+    </div>
+  </article>
+  <article class="stat-card">
+    <div class="stat-icon amber">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l2 2"/><circle cx="12" cy="12" r="9"/></svg>
+    </div>
+    <div>
+      <span class="stat-label">Deleted Recently</span>
+      <strong class="stat-value">{{ trash_stats.deleted_recently }}</strong>
+      <span class="stat-hint">In the last 7 days</span>
+    </div>
+  </article>
+</section>
+
+<section class="table-card">
+  <div class="table-toolbar">
+    <form class="table-search" method="get" action="/trash">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input type="search" name="q" value="{{ q or '' }}" placeholder="Search trash..." autocomplete="off">
+    </form>
+    <div class="toolbar-filters">
+      {% include "partials/view_toggle.html" %}
+    </div>
+  </div>
+
+  {{ documents_table(
+      rows,
+      empty_query_message=('No trash items match “' ~ q ~ '”.') if q else None,
+      empty_default_html='<p>Trash is empty. Deleted items from <a href="/dashboard">My Documents</a> will appear here.</p>',
+      page_mode='trash'
+  ) }}
+</section>
+
+{% include "partials/doc_modals.html" %}
+<script src="/static/js/dashboard.js?v=trash2"></script>
+<script src="/static/js/view_toggle.js?v=grid1"></script>
+{% endblock %}

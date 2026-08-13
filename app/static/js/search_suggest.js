@@ -111,12 +111,16 @@
         return;
       }
       const scope = form.getAttribute("data-suggest-scope") || "all";
+      const typeInput = form.querySelector('input[name="type"]');
+      const type = (typeInput && typeInput.value) || "all";
       try {
         const res = await fetch(
           "/api/search/suggest?q=" +
             encodeURIComponent(q) +
             "&scope=" +
-            encodeURIComponent(scope),
+            encodeURIComponent(scope) +
+            "&type=" +
+            encodeURIComponent(type),
           {
             headers: { Accept: "application/json" },
             credentials: "same-origin",

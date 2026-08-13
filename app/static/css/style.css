@@ -450,6 +450,7 @@ input[type="file"] {
 .icon-btn:hover { background: #f9fafb; color: var(--text); }
 .icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .delete-doc-btn:hover { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
+.restore-btn:hover { color: #15803d; border-color: #bbf7d0; background: #f0fdf4; }
 
 .notif-wrap {
   position: relative;
@@ -899,6 +900,95 @@ input[type="file"] {
   background: #fff;
 }
 
+.type-filter {
+  position: relative;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+}
+
+button.fake-select.type-filter-trigger {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  margin: 0;
+  font: inherit;
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--muted);
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.55rem 0.8rem;
+  box-shadow: none;
+  outline: none;
+  cursor: pointer;
+  min-width: 0;
+  height: auto;
+  text-align: center;
+}
+
+button.fake-select.type-filter-trigger:hover,
+button.fake-select.type-filter-trigger:focus-visible,
+.type-filter.is-open button.fake-select.type-filter-trigger {
+  color: var(--muted);
+  background: #fff;
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+.type-filter-label {
+  white-space: nowrap;
+  color: inherit;
+}
+
+.type-filter-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: max-content;
+  min-width: 10.5rem;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.1);
+  padding: 0.3rem;
+  z-index: 50;
+}
+
+.type-filter-option {
+  appearance: none;
+  -webkit-appearance: none;
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 400;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.type-filter-option:hover {
+  background: #f3f4f6;
+}
+
+.type-filter-option.is-active {
+  background: #f3f4f6;
+  color: var(--text);
+  font-weight: 600;
+}
+
 .view-toggle {
   display: inline-flex;
   border: 1px solid var(--border);
@@ -1247,6 +1337,39 @@ input[type="file"] {
 .row-actions {
   display: flex;
   gap: 0.4rem;
+  position: relative;
+  z-index: 2;
+}
+
+.row-actions .icon-btn,
+.row-actions a.icon-btn {
+  cursor: pointer;
+  pointer-events: auto;
+  position: relative;
+  z-index: 2;
+}
+
+.row-actions a.icon-btn {
+  text-decoration: none;
+  color: inherit;
+}
+
+.row-actions .icon-btn:hover:not(:disabled),
+.row-actions a.icon-btn:hover {
+  background: #f9fafb;
+  color: var(--text);
+}
+
+.row-actions .share-doc-btn:hover:not(:disabled) {
+  color: #2563eb;
+  border-color: #bfdbfe;
+  background: #eff6ff;
+}
+
+.row-actions .delete-doc-btn:hover:not(:disabled) {
+  color: var(--danger);
+  border-color: #fecaca;
+  background: #fef2f2;
 }
 
 .name-with-star {
@@ -2165,6 +2288,10 @@ body.preview-open { overflow: hidden; }
 
   .toolbar-filters .fake-select {
     display: none;
+  }
+
+  .toolbar-filters .type-filter {
+    display: inline-block;
   }
 
   .toolbar-filter-btn {
@@ -4029,6 +4156,7 @@ body.edit-open { overflow: hidden; }
 }
 
 .oe-sheet-wrap {
+  position: relative;
   overflow: auto;
   background: #fff;
   border: 1px solid #cbd5e1;
@@ -4037,6 +4165,49 @@ body.edit-open { overflow: hidden; }
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.oe-cell-editor {
+  position: absolute;
+  z-index: 8;
+  margin: 0;
+  border: 2px solid #16a34a;
+  border-radius: 0;
+  outline: none;
+  padding: 0 4px;
+  box-sizing: border-box;
+  background: #fff;
+  color: #111827;
+  font: inherit;
+  font-size: 0.88rem;
+  line-height: 1.2;
+  box-shadow: none;
+  caret-color: #111827;
+}
+
+.oe-fill-handle {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: #16a34a;
+  border: 1px solid #fff;
+  box-sizing: border-box;
+  cursor: crosshair;
+  z-index: 9;
+  pointer-events: auto;
+  box-shadow: 0 0 0 1px rgba(22, 163, 74, 0.35);
+}
+
+.oe-fill-handle:hover,
+.oe-fill-handle.is-dragging {
+  background: #15803d;
+  transform: scale(1.15);
+}
+
+.oe-sheet-table td.is-fill-preview {
+  background: #bbf7d0 !important;
+  outline: 1px dashed #16a34a;
+  outline-offset: -1px;
 }
 
 .oe-sheet-table {

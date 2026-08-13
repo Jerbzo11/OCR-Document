@@ -172,12 +172,46 @@ async def delete_folder_endpoint(
     if folder is None:
         raise HTTPException(status_code=404, detail="Folder not found")
     parent_id = folder.parent_id
-    folder_service.delete_folder(db, user, folder)
+    folder_service.soft_delete_folder(db, user, folder)
     if next and next.startswith("/") and not next.startswith("//"):
         return RedirectResponse(url=next, status_code=303)
     if parent_id:
         return RedirectResponse(url=f"/dashboard?folder={parent_id}", status_code=303)
     return RedirectResponse(url="/dashboard", status_code=303)
+
+
+@router.post("/folders/{folder_id}/purge")
+async def purge_folder_endpoint(
+    folder_id: int,
+    db: DbSession,
+    user: CurrentUser,
+    next: str | None = Form(None),
+):
+    folder = folder_service.get_user_folder(db, user, folder_id, include_trashed=True)
+    if folder is None or folder.deleted_at is None:
+        raise HTTPException(status_code=404, detail="Folder not found in Trash")
+    folder_service.delete_folder(db, user, folder)
+    target = "/trash"
+    if next and next.startswith("/") and not next.startswith("//"):
+        target = next
+    return RedirectResponse(url=target, status_code=303)
+
+
+@router.post("/folders/{folder_id}/restore")
+async def restore_folder_endpoint(
+    folder_id: int,
+    db: DbSession,
+    user: CurrentUser,
+    next: str | None = Form(None),
+):
+    folder = folder_service.get_user_folder(db, user, folder_id, include_trashed=True)
+    if folder is None or folder.deleted_at is None:
+        raise HTTPException(status_code=404, detail="Folder not found in Trash")
+    folder_service.restore_folder(db, user, folder)
+    target = "/trash"
+    if next and next.startswith("/") and not next.startswith("//"):
+        target = next
+    return RedirectResponse(url=target, status_code=303)
 
 
 @router.get("/api/documents/status")
@@ -202,12 +236,22 @@ async def search_suggest(
     user: CurrentUser,
     q: str = "",
     scope: str = "all",
+    type: str = "all",
 ):
     scope_key = scope.lower()
+    type_key = type
     if scope_key == "shared":
-        return {"suggestions": share_service.search_shared_suggestions(db, user, q)}
+        return {
+            "suggestions": share_service.search_shared_suggestions(
+                db, user, q, type_filter=type_key
+            )
+        }
     if scope_key == "recent":
-        return {"suggestions": recent_service.search_recent_suggestions(db, user, q)}
+        return {
+            "suggestions": recent_service.search_recent_suggestions(
+                db, user, q, type_filter=type_key
+            )
+        }
     favorites_only = scope_key == "favorites"
     return {
         "suggestions": document_service.search_suggestions(
@@ -215,6 +259,7 @@ async def search_suggest(
             user,
             q,
             favorites_only=favorites_only,
+            type_filter=type_key,
         )
     }
 
@@ -717,8 +762,45 @@ async def delete_document(
 ):
     document = document_service.get_user_document(db, user, document_id)
     if document is not None:
-        document_service.delete_document(db, user, document)
+        document_service.soft_delete_document(db, user, document)
     target = "/dashboard"
+    if next and next.startswith("/") and not next.startswith("//"):
+        target = next
+    return RedirectResponse(url=target, status_code=303)
+
+
+@router.post("/documents/{document_id}/purge")
+async def purge_document(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+    next: str | None = Form(None),
+):
+    document = document_service.get_user_document(
+        db, user, document_id, include_trashed=True
+    )
+    if document is not None and document.deleted_at is not None:
+        document_service.delete_document(db, user, document)
+    target = "/trash"
+    if next and next.startswith("/") and not next.startswith("//"):
+        target = next
+    return RedirectResponse(url=target, status_code=303)
+
+
+@router.post("/documents/{document_id}/restore")
+async def restore_document_endpoint(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+    next: str | None = Form(None),
+):
+    document = document_service.get_user_document(
+        db, user, document_id, include_trashed=True
+    )
+    if document is None or document.deleted_at is None:
+        raise HTTPException(status_code=404, detail="Document not found in Trash")
+    document_service.restore_document(db, user, document)
+    target = "/trash"
     if next and next.startswith("/") and not next.startswith("//"):
         target = next
     return RedirectResponse(url=target, status_code=303)

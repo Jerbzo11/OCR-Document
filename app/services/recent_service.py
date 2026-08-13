@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session, joinedload
@@ -11,6 +13,7 @@ from app.models.share import DocumentShare
 from app.models.user import User
 from app.services import document_service, preview_service, share_service
 from app.services.dashboard_stats import extension_of, format_bytes, kind_label
+from app.services.file_type_filter import matches_type_filter, normalize_type_filter
 from app.services.share_service import _relative_time, user_public_dict
 
 
@@ -43,9 +46,17 @@ def record_document_open(db: Session, user: User, document_id: int) -> DocumentO
 
 
 def _accessible_document_ids(db: Session, user: User):
-    owned_ids = db.query(Document.id).filter(Document.user_id == user.id)
-    shared_ids = db.query(DocumentShare.document_id).filter(
-        DocumentShare.shared_with_user_id == user.id
+    owned_ids = db.query(Document.id).filter(
+        Document.user_id == user.id,
+        Document.deleted_at.is_(None),
+    )
+    shared_ids = (
+        db.query(DocumentShare.document_id)
+        .join(Document, Document.id == DocumentShare.document_id)
+        .filter(
+            DocumentShare.shared_with_user_id == user.id,
+            Document.deleted_at.is_(None),
+        )
     )
     return owned_ids.union(shared_ids)
 
@@ -55,6 +66,7 @@ def list_recent_opens(
     user: User,
     *,
     query: str | None = None,
+    type_filter: str | None = None,
     limit: int = 100,
 ) -> list[DocumentOpen]:
     accessible = _accessible_document_ids(db, user)
@@ -89,35 +101,101 @@ def list_recent_opens(
             )
         )
 
-    return q.order_by(DocumentOpen.opened_at.desc()).limit(limit).all()
+    rows = q.order_by(DocumentOpen.opened_at.desc()).limit(limit * 3).all()
+    type_key = normalize_type_filter(type_filter)
+    if type_key != "all":
+        rows = [
+            item
+            for item in rows
+            if item.document is not None and matches_type_filter(item.document, type_key)
+        ]
+    return rows[:limit]
 
 
-def search_recent_suggestions(db: Session, user: User, query: str, limit: int = 10) -> list[dict]:
+def search_recent_suggestions(
+    db: Session,
+    user: User,
+    query: str,
+    limit: int = 10,
+    type_filter: str | None = None,
+) -> list[dict]:
+    """Autocomplete from recent filenames and OCR/extracted content, optionally by type."""
     q = (query or "").strip()
     if len(q) < 1:
         return []
-    opens = list_recent_opens(db, user, query=q, limit=40)
-    suggestions: list[dict] = []
-    seen: set[str] = set()
-    q_lower = q.lower()
+
+    type_key = normalize_type_filter(type_filter)
+    opens = list_recent_opens(db, user, type_filter=type_key, limit=80)
+    documents = []
+    seen_ids: set[int] = set()
     for item in opens:
         doc = item.document
-        name = doc.original_filename or ""
-        key = name.lower()
-        if key in seen or q_lower not in name.lower():
+        if doc is None or doc.id in seen_ids:
             continue
+        seen_ids.add(doc.id)
+        documents.append(doc)
+
+    q_lower = q.lower()
+    suggestions: list[dict] = []
+    seen: set[str] = set()
+
+    def add(label: str, value: str, kind: str, doc_id: int | None = None) -> None:
+        key = f"{kind}|{value.lower()}"
+        if key in seen:
+            return
+        if q_lower not in value.lower() and q_lower not in label.lower():
+            return
         seen.add(key)
         suggestions.append(
             {
-                "label": name,
-                "value": name,
-                "kind": "file",
-                "document_id": doc.id,
+                "label": label,
+                "value": value,
+                "kind": kind,
+                "document_id": doc_id,
             }
         )
-        if len(suggestions) >= limit:
+
+    for doc in documents:
+        name = doc.original_filename or ""
+        stem = Path(name).stem
+        add(name, name, "file", doc.id)
+        if stem and stem.lower() != name.lower():
+            add(stem, stem, "keyword", doc.id)
+        for token in re.split(r"[_\-\s.]+", stem):
+            if len(token) >= 2:
+                add(token, token, "keyword", doc.id)
+        for token in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", stem):
+            if len(token) >= 2:
+                add(token, token, "keyword", doc.id)
+
+    term = f"%{q}%"
+    page_query = (
+        db.query(DocumentPage, Document)
+        .join(Document, Document.id == DocumentPage.document_id)
+        .filter(
+            Document.id.in_(seen_ids or [-1]),
+            Document.deleted_at.is_(None),
+            Document.status == DocumentStatus.READY.value,
+            DocumentPage.content.ilike(term),
+        )
+    )
+    for page, doc in page_query.limit(40).all():
+        if not matches_type_filter(doc, type_key):
+            continue
+        for hit in document_service._content_keyword_hits(page.content or "", q, limit=2):
+            add(hit, hit, "content", doc.id)
+            add(doc.original_filename, doc.original_filename, "file", doc.id)
+        if len(suggestions) >= limit * 4:
             break
-    return suggestions
+
+    kind_rank = {"file": 0, "content": 1, "keyword": 2}
+    suggestions.sort(
+        key=lambda item: (
+            kind_rank.get(item["kind"], 9),
+            item["label"].lower(),
+        )
+    )
+    return suggestions[:limit]
 
 
 def build_recent_rows(opens: list[DocumentOpen], user: User) -> list[dict]:
@@ -131,8 +209,14 @@ def build_recent_rows(opens: list[DocumentOpen], user: User) -> list[dict]:
         is_owner = doc.user_id == user.id
         folder = doc.folder if is_owner else None
         if is_owner:
-            location = folder.name if folder is not None else "My Documents"
-            location_href = f"/dashboard?folder={folder.id}" if folder is not None else "/dashboard"
+            if folder is not None:
+                from app.services.folder_service import folder_display_name
+
+                location = folder_display_name(folder.name)
+                location_href = f"/dashboard?folder={folder.id}"
+            else:
+                location = "My Documents"
+                location_href = "/dashboard"
         else:
             location = "Shared with me"
             location_href = "/shared"
@@ -173,7 +257,7 @@ def build_recent_rows(opens: list[DocumentOpen], user: User) -> list[dict]:
 def count_user_favorites(db: Session, user: User) -> int:
     return (
         db.query(func.count(Document.id))
-        .filter(Document.user_id == user.id, Document.is_favorite.is_(True))
+        .filter(Document.user_id == user.id, Document.is_favorite.is_(True), Document.deleted_at.is_(None))
         .scalar()
         or 0
     )

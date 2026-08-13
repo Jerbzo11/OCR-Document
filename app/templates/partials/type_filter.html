@@ -1,0 +1,24 @@
+{% set current_type = type_filter|default('all') %}
+{% set current_type_label = type_filter_label|default('All Types') %}
+<div class="type-filter" data-type-filter>
+  <button
+    type="button"
+    class="fake-select type-filter-trigger"
+    aria-haspopup="listbox"
+    aria-expanded="false"
+    title="Filter by file type"
+  >
+    <span class="type-filter-label">{{ current_type_label }}</span>
+  </button>
+  <div class="type-filter-menu" role="listbox" hidden>
+    {% for opt in type_filter_options|default([]) %}
+    <button
+      type="button"
+      class="type-filter-option {% if opt.value == current_type %}is-active{% endif %}"
+      role="option"
+      data-type="{{ opt.value }}"
+      aria-selected="{{ 'true' if opt.value == current_type else 'false' }}"
+    >{{ opt.label }}</button>
+    {% endfor %}
+  </div>
+</div>

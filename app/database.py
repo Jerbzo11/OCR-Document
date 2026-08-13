@@ -42,6 +42,12 @@ def _ensure_sqlite_columns() -> None:
                 conn.execute(
                     text("ALTER TABLE documents ADD COLUMN edit_version INTEGER NOT NULL DEFAULT 0")
                 )
+            if "deleted_at" not in columns:
+                conn.execute(text("ALTER TABLE documents ADD COLUMN deleted_at DATETIME"))
+        if "folders" in tables:
+            folder_cols = {col["name"] for col in inspector.get_columns("folders")}
+            if "deleted_at" not in folder_cols:
+                conn.execute(text("ALTER TABLE folders ADD COLUMN deleted_at DATETIME"))
         if "document_shares" in tables:
             share_cols = {col["name"] for col in inspector.get_columns("document_shares")}
             if "is_read" not in share_cols:
