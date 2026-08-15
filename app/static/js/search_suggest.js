@@ -113,19 +113,23 @@
       const scope = form.getAttribute("data-suggest-scope") || "all";
       const typeInput = form.querySelector('input[name="type"]');
       const type = (typeInput && typeInput.value) || "all";
+      const folderInput = form.querySelector('input[name="folder"]');
+      const folder = folderInput && folderInput.value ? folderInput.value : "";
       try {
-        const res = await fetch(
+        let url =
           "/api/search/suggest?q=" +
-            encodeURIComponent(q) +
-            "&scope=" +
-            encodeURIComponent(scope) +
-            "&type=" +
-            encodeURIComponent(type),
-          {
-            headers: { Accept: "application/json" },
-            credentials: "same-origin",
-          }
-        );
+          encodeURIComponent(q) +
+          "&scope=" +
+          encodeURIComponent(scope) +
+          "&type=" +
+          encodeURIComponent(type);
+        if (folder) {
+          url += "&folder=" + encodeURIComponent(folder);
+        }
+        const res = await fetch(url, {
+          headers: { Accept: "application/json" },
+          credentials: "same-origin",
+        });
         if (!res.ok) return;
         const data = await res.json();
         render(data.suggestions || []);

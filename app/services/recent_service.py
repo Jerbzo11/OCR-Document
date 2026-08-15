@@ -159,6 +159,8 @@ def search_recent_suggestions(
         name = doc.original_filename or ""
         stem = Path(name).stem
         add(name, name, "file", doc.id)
+        if preview_service.preview_kind(doc) == "video":
+            continue
         if stem and stem.lower() != name.lower():
             add(stem, stem, "keyword", doc.id)
         for token in re.split(r"[_\-\s.]+", stem):
@@ -181,6 +183,8 @@ def search_recent_suggestions(
     )
     for page, doc in page_query.limit(40).all():
         if not matches_type_filter(doc, type_key):
+            continue
+        if preview_service.preview_kind(doc) == "video":
             continue
         for hit in document_service._content_keyword_hits(page.content or "", q, limit=2):
             add(hit, hit, "content", doc.id)

@@ -70,11 +70,13 @@
       rows,
       empty_query_message=('No trash items match “' ~ q ~ '”.') if q else None,
       empty_default_html='<p>Trash is empty. Deleted items from <a href="/dashboard">My Documents</a> will appear here.</p>',
-      page_mode='trash'
+      page_mode='trash',
+      pagination=pagination,
+      pager_qs=pager_qs
   ) }}
 </section>
 
 {% include "partials/doc_modals.html" %}
-<script src="/static/js/dashboard.js?v=trash2"></script>
+<script src="/static/js/dashboard.js?v=video1"></script>
 <script src="/static/js/view_toggle.js?v=grid1"></script>
 {% endblock %}

@@ -14,6 +14,7 @@ from app.services.dashboard_stats import (
     build_trash_stats,
 )
 from app.services.document_service import DocumentServiceError
+from app.services.pagination import paginate_rows, pager_query
 from app.services.file_type_filter import (
     TYPE_FILTER_OPTIONS,
     filter_documents_by_type,
@@ -65,10 +66,17 @@ async def dashboard(
 
     all_documents = document_service.list_documents(db, user)
     folder_rows: list[dict] = []
+    folder_id = current_folder.id if current_folder else None
     if query:
-        documents = document_service.search_documents(db, user, query)
+        documents = document_service.search_documents(
+            db, user, query, folder_id=folder_id
+        )
+        if current_folder and type_key == "all":
+            folders = folder_service.list_folders(db, user, parent_id=folder_id)
+            q_lower = query.lower()
+            folders = [f for f in folders if q_lower in (f.name or "").lower()]
+            folder_rows = build_folder_rows(folders, user.username)
     else:
-        folder_id = current_folder.id if current_folder else None
         documents = document_service.list_documents(db, user, folder_id=folder_id)
         if type_key == "all":
             folders = folder_service.list_folders(db, user, parent_id=folder_id)
@@ -85,6 +93,7 @@ async def dashboard(
 
     stats = build_dashboard_stats(all_documents)
     rows = folder_rows + build_document_rows(documents, user.username)
+    rows, pagination = paginate_rows(rows, request.query_params.get("page"))
     breadcrumbs = folder_service.breadcrumb_for(db, user, current_folder)
 
     return templates.TemplateResponse(
@@ -94,6 +103,8 @@ async def dashboard(
             "title": current_folder.name if current_folder else "Your documents",
             "user": user,
             "rows": rows,
+            "pagination": pagination,
+            "pager_qs": pager_query(request),
             "stats": stats,
             "q": query,
             "uploaded": uploaded_count > 0,
@@ -134,6 +145,7 @@ async def favorites(
     stats = build_dashboard_stats(all_documents)
     fav_stats = build_favorites_stats(all_favorites)
     rows = build_document_rows(documents, user.username)
+    rows, pagination = paginate_rows(rows, request.query_params.get("page"))
 
     return templates.TemplateResponse(
         request,
@@ -142,6 +154,8 @@ async def favorites(
             "title": "Favorites",
             "user": user,
             "rows": rows,
+            "pagination": pagination,
+            "pager_qs": pager_query(request),
             "stats": stats,
             "fav_stats": fav_stats,
             "q": query,
@@ -175,6 +189,7 @@ async def recent_page(
     stats = build_dashboard_stats(all_documents)
     recent_stats = recent_service.build_recent_stats(db, all_opens, user)
     rows = recent_service.build_recent_rows(opens, user)
+    rows, pagination = paginate_rows(rows, request.query_params.get("page"))
 
     return templates.TemplateResponse(
         request,
@@ -183,6 +198,8 @@ async def recent_page(
             "title": "Recent",
             "user": user,
             "rows": rows,
+            "pagination": pagination,
+            "pager_qs": pager_query(request),
             "stats": stats,
             "recent_stats": recent_stats,
             "q": query,
@@ -220,6 +237,7 @@ async def shared_with_me(
     stats = build_dashboard_stats(all_documents)
     shared_stats = share_service.build_shared_stats(all_shares)
     rows = share_service.build_shared_rows(shares)
+    rows, pagination = paginate_rows(rows, request.query_params.get("page"))
     people = share_service.people_who_shared_with_me(db, user)
 
     return templates.TemplateResponse(
@@ -229,6 +247,8 @@ async def shared_with_me(
             "title": "Shared with me",
             "user": user,
             "rows": rows,
+            "pagination": pagination,
+            "pager_qs": pager_query(request),
             "stats": stats,
             "shared_stats": shared_stats,
             "people": people,
@@ -270,6 +290,7 @@ async def trash_page(
     rows = build_folder_rows(trash_folders, user.username) + build_document_rows(
         trash_documents, user.username
     )
+    rows, pagination = paginate_rows(rows, request.query_params.get("page"))
 
     return templates.TemplateResponse(
         request,
@@ -278,6 +299,8 @@ async def trash_page(
             "title": "Trash",
             "user": user,
             "rows": rows,
+            "pagination": pagination,
+            "pager_qs": pager_query(request),
             "stats": stats,
             "trash_stats": trash_stats,
             "q": q or "",

@@ -21,6 +21,10 @@ def _rx(pattern: str) -> re.Pattern[str]:
 
 # Document field / authenticity cues (case-insensitive).
 DOCUMENT_FIELD_RULES: list[tuple[str, re.Pattern[str], str]] = [
+    ("missing_signature", _rx(r"\bsignature\s+(?:lacking|missing|required|needed|pending|blank)\b"), "high"),
+    ("missing_signature", _rx(r"\blacking\s+(?:a\s+)?signature\b"), "high"),
+    ("missing_signature", _rx(r"\b(?:no|without|unsigned)\s+signature\b"), "high"),
+    ("missing_signature", _rx(r"\bunsigned\b"), "high"),
     ("e_signature", _rx(r"\be[-\s]?signature\b"), "medium"),
     ("digital_signature", _rx(r"\bdigital\s+signature\b"), "medium"),
     ("electronic_signature", _rx(r"\belectronic\s+signature\b"), "medium"),
@@ -110,6 +114,30 @@ MALICIOUS_RULES: list[tuple[str, re.Pattern[str], str]] = [
     ("scam_remote_access", _rx(r"\b(?:anydesk|teamviewer|remote\s+access|install\s+this\s+app|share\s+your\s+screen)\b"), "high"),
     ("scam_threat", _rx(r"\b(?:legal\s+action|arrest\s+warrant|lawsuit|frozen\s+account|blacklist(?:ed)?)\b"), "medium"),
     ("suspicious_qr", _rx(r"\b(?:scan\s+(?:this\s+)?qr|qr\s*code\s+to\s+(?:pay|login|verify))\b"), "medium"),
+]
+
+# Authenticity / forgery cues (fake logos, printed signatures, unofficial docs).
+AUTHENTICITY_RULES: list[tuple[str, re.Pattern[str], str]] = [
+    ("fake_logo", _rx(r"\b(?:fake|forged|counterfeit|unofficial|copied|stolen|replica|dummy)\s+logos?\b"), "high"),
+    ("fake_logo", _rx(r"\blogos?\s+(?:for\s+reference\s+only|not\s+official|placeholder)\b"), "high"),
+    ("fake_logo", _rx(r"\b(?:company|agency|government|school)\s+logo\s+(?:inserted|pasted|copied)\b"), "high"),
+    ("printed_signature", _rx(r"\b(?:printed|photocopied|xerox(?:ed)?|scanned|computer[-\s]?generated|typed|digital\s+print(?:ed)?)\s+signatures?\b"), "high"),
+    ("printed_signature", _rx(r"\bsignatures?\s+(?:printed|photocopied|stamped|facsimile)\b"), "high"),
+    ("printed_signature", _rx(r"\b(?:rubber\s+stamp|facsimile\s+signature|stamp\s+signature|/s/\s+[A-Z][a-z]+)\b"), "high"),
+    ("printed_signature", _rx(r"\bsgd\.?\b"), "medium"),
+    ("fake_qr", _rx(r"\b(?:fake|forged|dummy|sample|demo|unofficial|invalid)\s+qr(?:\s*codes?)?\b"), "high"),
+    ("fake_qr", _rx(r"\bqr(?:\s*codes?)?\s+(?:to\s+)?(?:pay|login|verify|claim|download)\b"), "high"),
+    ("fake_qr", _rx(r"\b(?:scan\s+(?:the\s+)?qr|scan\s+me)\b"), "medium"),
+    ("unofficial_document", _rx(r"\b(?:not\s+an?\s+official|unofficial|non[-\s]?official)\s+(?:document|copy|id|record|form)\b"), "high"),
+    ("unofficial_document", _rx(r"\b(?:for\s+(?:sample|demo|training|reference)\s+(?:only|purposes?)|specimen(?:\s+copy)?|void(?:\s+copy)?)\b"), "high"),
+    ("unofficial_document", _rx(r"\b(?:not\s+valid\s+for\s+(?:identification|official\s+use)|not\s+for\s+official\s+use)\b"), "high"),
+    ("unofficial_document", _rx(r"\b(?:this\s+is\s+(?:a\s+)?(?:sample|draft|copy\s+only)|draft\s+only|watermark:\s*copy)\b"), "high"),
+    ("photocopy_not_original", _rx(r"\b(?:photocopy|xerox|scanned\s+copy|not\s+the\s+original|original\s+not\s+presented)\b"), "high"),
+    ("forged_document", _rx(r"\b(?:forged|counterfeit|tampered|altered|falsified)\b"), "high"),
+    ("edited_image", _rx(r"\b(?:photoshop(?:ped)?|image\s+edited|screenshot\s+only)\b"), "medium"),
+    # Filipino authenticity cues
+    ("unofficial_document", _rx(r"\b(?:hindi\s+(?:ito\s+)?opisyal|hindi\s+valid|kopya\s+lamang|pekeng\s+(?:dokumento|logo|qr)|huwad)\b"), "high"),
+    ("printed_signature", _rx(r"\b(?:imprenta\s+na\s+pirma|nakaprint\s+na\s+pirma|pirma\s+sa\s+xerox)\b"), "high"),
 ]
 
 # Blank / fill-in signature line patterns
@@ -214,7 +242,7 @@ def _rule_hits_for_text(text: str) -> list[tuple[str, str, str]]:
     hits: list[tuple[str, str, str]] = []
     seen: set[str] = set()
 
-    for finding_type, pattern, severity in DOCUMENT_FIELD_RULES + MALICIOUS_RULES:
+    for finding_type, pattern, severity in DOCUMENT_FIELD_RULES + MALICIOUS_RULES + AUTHENTICITY_RULES:
         match = pattern.search(text)
         if not match:
             continue
@@ -240,6 +268,14 @@ def _findings_from_text(
     for finding_type, matched, severity in _rule_hits_for_text(cleaned):
         if finding_type.startswith("malicious") or finding_type.startswith("suspicious_") or finding_type.startswith("scam_"):
             message = f'Suspicious/scam marker detected: "{matched}" in "{cleaned[:100]}"'
+        elif finding_type.startswith("fake_") or finding_type in {
+            "printed_signature",
+            "unofficial_document",
+            "photocopy_not_original",
+            "forged_document",
+            "edited_image",
+        }:
+            message = f'Authenticity risk ({finding_type.replace("_", " ")}): "{matched}"'
         else:
             message = f'Document field detected ({finding_type.replace("_", " ")}): "{matched}"'
 
@@ -459,6 +495,12 @@ def _analyze_ocr_blocks(blocks: list[dict], page: int = 1) -> list[Finding]:
                 )
             )
 
+    blob = "\n".join(
+        str(block.get("text") or "")
+        for block in blocks
+        if (block.get("text") or "").strip()
+    )
+    findings.extend(_document_level_heuristics(blob, page=page))
     return findings
 
 
@@ -489,7 +531,7 @@ def _analyze_plain_text(text: str) -> list[Finding]:
 
     # Whole-document scam combo heuristics
     blob = "\n".join(raw_lines)
-    findings.extend(_document_level_scam_heuristics(blob))
+    findings.extend(_document_level_heuristics(blob))
     return findings
 
 
@@ -548,9 +590,93 @@ def _analyze_xlsx_cells(path: Path) -> list[Finding]:
 
         # Document-level heuristics across all extracted text
         blob = extract_xlsx_plain_text(path)
-        findings.extend(_document_level_scam_heuristics(blob))
+        findings.extend(_document_level_heuristics(blob))
     finally:
         wb.close()
+    return findings
+
+
+def _document_level_heuristics(text: str, page: int = 1) -> list[Finding]:
+    findings = _document_level_scam_heuristics(text)
+    findings.extend(_document_level_authenticity_heuristics(text, page=page))
+    return findings
+
+
+def _document_level_authenticity_heuristics(text: str, page: int = 1) -> list[Finding]:
+    """Combo detectors for fake logos, printed signatures, unofficial copies."""
+    findings: list[Finding] = []
+    blob = text or ""
+    low = blob.lower()
+    if not low.strip():
+        return findings
+
+    if re.search(r"\blogo\b", low) and re.search(
+        r"\b(?:fake|forged|unofficial|copied|placeholder|not\s+official|pekeng)\b", low
+    ):
+        findings.append(
+            Finding(
+                type="fake_logo",
+                message="Logo mention together with fake/unofficial language — possible fake logo.",
+                severity="high",
+                page=page,
+                text="logo",
+            )
+        )
+
+    if re.search(r"\bsignature\b|\bpirma\b", low) and re.search(
+        r"\b(?:printed|photocopy|xerox|scanned|typed|computer[-\s]?generated|stamp|facsimile)\b",
+        low,
+    ):
+        findings.append(
+            Finding(
+                type="printed_signature",
+                message="Signature language together with printed/photocopy/stamp cues — may not be wet-ink.",
+                severity="high",
+                page=page,
+                text="printed signature",
+            )
+        )
+
+    if re.search(r"\bqr\b", low) and re.search(
+        r"\b(?:pay|login|verify|claim|wallet|bit\.ly|tinyurl|fake|sample|demo)\b", low
+    ):
+        findings.append(
+            Finding(
+                type="fake_qr",
+                message="QR code combined with pay/login/sample language — review for fake/unofficial QR.",
+                severity="high",
+                page=page,
+                text="QR",
+            )
+        )
+
+    if re.search(
+        r"\b(?:specimen|void|sample\s+only|draft\s+only|not\s+for\s+official\s+use|hindi\s+opisyal)\b",
+        low,
+    ):
+        findings.append(
+            Finding(
+                type="unofficial_document",
+                message="Document marks itself as sample/void/unofficial — not an official record.",
+                severity="high",
+                page=page,
+                text="unofficial",
+            )
+        )
+
+    if re.search(r"\b(?:photocopy|xerox|scanned\s+copy)\b", low) and re.search(
+        r"\b(?:original|official|id|passport|license|certificate)\b", low
+    ):
+        findings.append(
+            Finding(
+                type="photocopy_not_original",
+                message="Photocopy/xerox of an ID or official record — original may be missing.",
+                severity="high",
+                page=page,
+                text="photocopy",
+            )
+        )
+
     return findings
 
 
@@ -787,13 +913,26 @@ def scan_document(document: Document) -> dict[str, Any]:
         findings, pages = _scan_pdf(path)
         overlay_mode = "pdf"
     elif kind == "docx":
-        findings = _analyze_plain_text(extract_docx_plain_text(path))
-        overlay_mode = "text"
+        text_findings = _analyze_plain_text(extract_docx_plain_text(path))
+        from app.services.docx_render import try_render_docx_to_pdf
+
+        pdf_path = try_render_docx_to_pdf(path)
+        if pdf_path is not None and pdf_path.exists():
+            findings, pages = _scan_pdf(pdf_path)
+            findings.extend(text_findings)
+            overlay_mode = "pdf"
+        else:
+            findings = text_findings
+            overlay_mode = "text"
     elif kind == "xlsx":
         findings = _analyze_xlsx_cells(path)
         overlay_mode = "text"
     elif kind == "pptx":
         findings = _analyze_plain_text(extract_pptx_plain_text(path))
+        overlay_mode = "text"
+    elif kind == "txt":
+        text = path.read_text(encoding="utf-8", errors="replace")
+        findings = _analyze_plain_text(text)
         overlay_mode = "text"
     else:
         raise ValueError("Scan is not supported for this file type.")

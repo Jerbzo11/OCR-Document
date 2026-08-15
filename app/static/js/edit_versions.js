@@ -26,8 +26,8 @@
   let editKind = "";
   let activeEditor = null;
   let dirty = false;
-  let wordMode = false;
-  let wordStatusTimer = null;
+  let officeMode = null;
+  let officeStatusTimer = null;
 
   function escapeHtml(value) {
     return String(value || "")
@@ -51,7 +51,7 @@
   function setDirty(value) {
     dirty = !!value;
     if (editSave) {
-      if (wordMode) {
+      if (officeMode) {
         editSave.disabled = false;
         editSave.textContent = dirty ? "Save to DocManager *" : "Save to DocManager";
       } else {
@@ -61,16 +61,16 @@
     }
   }
 
-  function stopWordStatusPoll() {
-    if (wordStatusTimer) {
-      clearInterval(wordStatusTimer);
-      wordStatusTimer = null;
+  function stopOfficeStatusPoll() {
+    if (officeStatusTimer) {
+      clearInterval(officeStatusTimer);
+      officeStatusTimer = null;
     }
   }
 
   function destroyEditor() {
-    stopWordStatusPoll();
-    wordMode = false;
+    stopOfficeStatusPoll();
+    officeMode = null;
     if (activeEditor && typeof activeEditor.destroy === "function") {
       try {
         activeEditor.destroy();
@@ -157,18 +157,42 @@
     return data;
   }
 
-  function renderWordWorkspace(documentId, filename) {
+  function renderOfficeWorkspace(documentId, filename, app) {
+    const isExcel = app === "excel";
+    const isPpt = app === "ppt";
+    const appName = isPpt
+      ? "Microsoft PowerPoint"
+      : isExcel
+        ? "Microsoft Excel"
+        : "Microsoft Word";
+    const layoutNote = isPpt
+      ? "Exact slides — layouts, images, and animations as in PowerPoint. "
+      : isExcel
+        ? "Exact spreadsheet — formulas, sheets, and formatting. "
+        : "Exact layout (shapes, colors, highlights) — same as View. ";
+    const shortName = isPpt ? "PowerPoint" : isExcel ? "Excel" : "Word";
     editWorkspace.innerHTML =
       '<div class="word-edit-shell">' +
       '<div class="word-edit-banner">' +
-      "<strong>Editing in Microsoft Word</strong>" +
-      "<p>Exact layout (shapes, colors, highlights) — same as View. " +
-      "Edit in the Word window, save there (Ctrl+S), then click <em>Save to DocManager</em>.</p>" +
-      '<p class="word-edit-status" id="word-edit-status">Opening Microsoft Word…</p>' +
+      "<strong>Editing in " +
+      appName +
+      "</strong>" +
+      "<p>" +
+      layoutNote +
+      "Edit in the " +
+      shortName +
+      " window, save there (Ctrl+S), then click <em>Save to DocManager</em>.</p>" +
+      '<p class="word-edit-status" id="office-edit-status">Opening ' +
+      appName +
+      "…</p>" +
       '<div class="word-edit-actions">' +
-      '<button type="button" class="btn btn-secondary btn-small" id="word-reopen-btn">Re-open in Word</button>' +
+      '<button type="button" class="btn btn-secondary btn-small" id="office-reopen-btn">Re-open in ' +
+      shortName +
+      "</button>" +
       "</div></div>" +
-      '<iframe class="word-edit-preview preview-frame" title="Exact Word preview" ' +
+      '<iframe class="word-edit-preview preview-frame" title="' +
+      shortName +
+      ' preview" ' +
       'src="/documents/' +
       encodeURIComponent(documentId) +
       "/preview-pdf?t=" +
@@ -176,47 +200,90 @@
       '"></iframe>' +
       "</div>";
 
-    const reopen = document.getElementById("word-reopen-btn");
+    const reopen = document.getElementById("office-reopen-btn");
     if (reopen) {
       reopen.addEventListener("click", function () {
-        startWordSession(documentId, filename, true);
+        startOfficeSession(documentId, filename, app, true);
       });
     }
   }
 
-  async function pollWordStatus(documentId) {
+  function officeRoutes(app) {
+    if (app === "excel") {
+      return {
+        start: "/edit-excel/start",
+        status: "/edit-excel/status",
+        autosave: "/edit-excel/autosave",
+        name: "Microsoft Excel",
+        short: "Excel",
+      };
+    }
+    if (app === "ppt") {
+      return {
+        start: "/edit-ppt/start",
+        status: "/edit-ppt/status",
+        autosave: "/edit-ppt/autosave",
+        name: "Microsoft PowerPoint",
+        short: "PowerPoint",
+      };
+    }
+    if (app === "pdf") {
+      return {
+        start: "/edit-pdf/start",
+        status: "/edit-pdf/status",
+        autosave: "/edit-pdf/autosave",
+        name: "Microsoft Word",
+        short: "Word",
+      };
+    }
+    return {
+      start: "/edit-word/start",
+      status: "/edit-word/status",
+      autosave: "/edit-word/autosave",
+      name: "Microsoft Word",
+      short: "Word",
+    };
+  }
+
+  async function pollOfficeStatus(documentId, app) {
     try {
-      const res = await fetch(
-        "/api/documents/" + documentId + "/edit-word/status",
-        { credentials: "same-origin", headers: { Accept: "application/json" } }
-      );
+      const meta = officeRoutes(app);
+      const res = await fetch("/api/documents/" + documentId + meta.status, {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
       const data = await res.json().catch(function () {
         return {};
       });
-      const statusEl = document.getElementById("word-edit-status");
+      const statusEl = document.getElementById("office-edit-status");
       if (!res.ok) return;
       if (data.dirty) {
         setDirty(true);
         if (statusEl) {
           statusEl.textContent =
-            "Changes detected in Word. Click Save to DocManager when finished.";
+            "Changes detected in " +
+            meta.short +
+            ". Click Save to DocManager when finished.";
         }
       } else if (statusEl) {
         statusEl.textContent =
-          'Microsoft Word is open with "' +
-          (data.filename || "document") +
+          meta.name +
+          ' is open with "' +
+          (data.filename || "file") +
           '". Edit there, then Save to DocManager.';
       }
     } catch (_e) {}
   }
 
-  async function startWordSession(documentId, filename, reopenOnly) {
-    const statusEl = document.getElementById("word-edit-status");
-    if (statusEl) statusEl.textContent = "Opening Microsoft Word…";
-    const res = await fetch("/api/documents/" + documentId + "/edit-word/start", {
+  async function startOfficeSession(documentId, filename, app, reopenOnly) {
+    const statusEl = document.getElementById("office-edit-status");
+    const meta = officeRoutes(app);
+    if (statusEl) statusEl.textContent = "Opening " + meta.name + "…";
+    const res = await fetch("/api/documents/" + documentId + meta.start, {
       method: "POST",
       credentials: "same-origin",
       headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(12000),
     });
     const data = await res.json().catch(function () {
       return {};
@@ -224,19 +291,20 @@
     if (!res.ok) {
       throw new Error(
         (typeof data.detail === "string" && data.detail) ||
-          "Could not open Microsoft Word."
+          "Could not open " + meta.name + "."
       );
     }
     if (statusEl) {
       statusEl.textContent =
-        'Microsoft Word is open with "' +
-        (filename || data.filename || "document") +
+        meta.name +
+        ' is open with "' +
+        (filename || data.filename || "file") +
         '". Edit there, then Save to DocManager.';
     }
     if (!reopenOnly) {
-      stopWordStatusPoll();
-      wordStatusTimer = setInterval(function () {
-        pollWordStatus(documentId);
+      stopOfficeStatusPoll();
+      officeStatusTimer = setInterval(function () {
+        pollOfficeStatus(documentId, app);
       }, 2500);
     }
     setDirty(false);
@@ -246,22 +314,22 @@
     }
   }
 
-  async function openWordDesktopEditor(documentId, filename) {
-    wordMode = true;
+  async function openOfficeDesktopEditor(documentId, filename, app) {
+    officeMode = app;
     activeEditor = {
-      mode: "word_desktop",
+      mode: app + "_desktop",
       destroy: function () {},
     };
     if (editToolbar) {
       editToolbar.hidden = true;
       editToolbar.innerHTML = "";
     }
-    renderWordWorkspace(documentId, filename);
-    await startWordSession(documentId, filename, false);
+    renderOfficeWorkspace(documentId, filename, app);
+    await startOfficeSession(documentId, filename, app, false);
   }
 
   async function openBrowserEditor(documentId, kind) {
-    wordMode = false;
+    officeMode = null;
     const payload = await loadPayload(documentId);
     editKind = payload.kind || kind;
     if (!window.DocFileEditors) throw new Error("Editor scripts failed to load.");
@@ -287,12 +355,11 @@
     editPanel.hidden = false;
     if (editBackdrop) editBackdrop.hidden = false;
     document.body.classList.add("edit-open");
-    // Excel needs the full width for the grid (hide version history sidebar).
-    setEditHistoryVisible(kind !== "xlsx");
+    setEditHistoryVisible(true);
 
     const titles = {
       docx: "Document Editor (Microsoft Word)",
-      xlsx: "Spreadsheet Editor",
+      xlsx: "Spreadsheet Editor (Microsoft Excel)",
       pptx: "Presentation Editor",
       pdf: "PDF Editor",
       txt: "Text Editor",
@@ -306,7 +373,9 @@
       editSubtitle.textContent =
         kind === "docx"
           ? "Exact Word layout — edit in Microsoft Word, then Save to DocManager → Editedv1, Editedv2, …"
-          : "Sariling editor (walang Google Drive). Save → Name(Editedv1), Editedv2, …";
+          : kind === "xlsx"
+            ? "Edit in Microsoft Excel, then Save to DocManager → Editedv1, Editedv2, …"
+            : "Sariling editor (walang Google Drive). Save → Name(Editedv1), Editedv2, …";
     }
     editWorkspace.innerHTML = '<p class="muted">Loading editor…</p>';
 
@@ -314,36 +383,50 @@
       const history = await loadHistory(documentId);
       const resolvedKind = kind || history.kind || editKind || "";
       editKind = resolvedKind;
-      setEditHistoryVisible(resolvedKind !== "xlsx");
+      setEditHistoryVisible(true);
       if (!history.editable && !history.can_edit) {
         showError("Only the owner can edit this file.");
         if (editSave) editSave.disabled = true;
-        if (resolvedKind !== "xlsx") renderHistory(history);
+        renderHistory(history);
         return;
       }
       if (editNextName) editNextName.textContent = history.next_filename || "—";
-      if (resolvedKind !== "xlsx") renderHistory(history);
+      renderHistory(history);
 
       if (resolvedKind === "docx") {
-        await openWordDesktopEditor(
+        await openOfficeDesktopEditor(
           documentId,
-          (history.current && history.current.filename) || ""
+          (history.current && history.current.filename) || "",
+          "word"
+        );
+      } else if (resolvedKind === "xlsx") {
+        await openOfficeDesktopEditor(
+          documentId,
+          (history.current && history.current.filename) || "",
+          "excel"
+        );
+      } else if (resolvedKind === "pptx") {
+        await openOfficeDesktopEditor(
+          documentId,
+          (history.current && history.current.filename) || "",
+          "ppt"
         );
       } else {
         await openBrowserEditor(documentId, resolvedKind);
       }
     } catch (err) {
-      if ((kind || editKind) === "docx") {
+      if (
+        (kind || editKind) === "docx" ||
+        (kind || editKind) === "xlsx" ||
+        (kind || editKind) === "pptx"
+      ) {
+        const desktopKind = kind || editKind;
         try {
           showError(
-            ((err && err.message) || "Word desktop unavailable") +
+            ((err && err.message) || "Desktop app unavailable") +
               " — using simple browser editor instead."
           );
-          if (editSubtitle) {
-            editSubtitle.textContent =
-              "Simple browser editor (layout may change). Save → Editedv1, Editedv2, …";
-          }
-          await openBrowserEditor(documentId, "docx");
+          await openBrowserEditor(documentId, desktopKind);
           return;
         } catch (err2) {
           editWorkspace.innerHTML = "";
@@ -363,11 +446,19 @@
   }
 
   function closeEditPanel() {
-    const wasWord = wordMode;
+    const wasOffice = officeMode;
     const docId = editDocId;
     destroyEditor();
-    if (wasWord && docId) {
-      fetch("/api/documents/" + docId + "/edit-word/cancel", {
+    if (wasOffice && docId) {
+      const cancelPath =
+        wasOffice === "excel"
+          ? "/api/documents/" + docId + "/edit-excel/cancel"
+          : wasOffice === "ppt"
+            ? "/api/documents/" + docId + "/edit-ppt/cancel"
+            : wasOffice === "pdf"
+              ? "/api/documents/" + docId + "/edit-pdf/cancel"
+              : "/api/documents/" + docId + "/edit-word/cancel";
+      fetch(cancelPath, {
         method: "POST",
         credentials: "same-origin",
         headers: { Accept: "application/json" },
@@ -383,15 +474,21 @@
     setDirty(false);
   }
 
-  async function saveWordEdit() {
-    if (!editDocId) return;
+  async function saveOfficeEdit() {
+    if (!editDocId || !officeMode) return;
+    const app = officeMode;
+    const appLabel = app === "excel" ? "Excel" : "Word";
+    const finishPath =
+      app === "excel"
+        ? "/api/documents/" + editDocId + "/edit-excel/finish"
+        : "/api/documents/" + editDocId + "/edit-word/finish";
     if (editSave) {
       editSave.disabled = true;
       editSave.textContent = "Saving…";
     }
     showError("");
     try {
-      const res = await fetch("/api/documents/" + editDocId + "/edit-word/finish", {
+      const res = await fetch(finishPath, {
         method: "POST",
         credentials: "same-origin",
         headers: { Accept: "application/json" },
@@ -402,15 +499,19 @@
       if (!res.ok) {
         showError(
           (typeof data.detail === "string" && data.detail) ||
-            "Could not save Word edits. Save & close the file in Word, then try again."
+            "Could not save " +
+              appLabel +
+              " edits. Save & close the file in " +
+              appLabel +
+              ", then try again."
         );
         return;
       }
-      wordMode = false;
+      officeMode = null;
       closeEditPanel();
       window.location.reload();
     } catch (err) {
-      showError((err && err.message) || "Could not save Word edits.");
+      showError((err && err.message) || "Could not save " + appLabel + " edits.");
     } finally {
       if (editSave && editDocId) {
         editSave.disabled = false;
@@ -421,8 +522,8 @@
 
   async function saveEdit() {
     if (!editDocId) return;
-    if (wordMode) {
-      await saveWordEdit();
+    if (officeMode) {
+      await saveOfficeEdit();
       return;
     }
     if (!activeEditor) return;
@@ -487,6 +588,60 @@
     }
   }
 
+  async function launchDesktopDirect(documentId, kind) {
+    const app =
+      kind === "xlsx"
+        ? "excel"
+        : kind === "pptx"
+          ? "ppt"
+          : kind === "pdf"
+            ? "pdf"
+            : "word";
+    const meta = officeRoutes(app);
+    if (window.DocPreview && window.DocPreview.setAutosaveStatus) {
+      window.DocPreview.setAutosaveStatus("Opening " + meta.name + "… auto-save is on");
+    }
+    try {
+      await startOfficeSession(documentId, "", app, false);
+      if (window.DocPreview && window.DocPreview.setAutosaveStatus) {
+        window.DocPreview.setAutosaveStatus(
+          meta.name + " is open. Changes auto-save to DocManager."
+        );
+      }
+      stopOfficeStatusPoll();
+      officeStatusTimer = setInterval(function () {
+        autosaveDesktop(documentId, app);
+      }, 5000);
+    } catch (err) {
+      if (window.DocPreview && window.DocPreview.setAutosaveStatus) {
+        window.DocPreview.setAutosaveStatus("");
+      }
+      window.alert(
+        ((err && err.message) || "Could not open " + meta.name) +
+          "\nFalling back to in-app editor."
+      );
+      openEditPanel(documentId, kind);
+    }
+  }
+
+  async function autosaveDesktop(documentId, app) {
+    const meta = officeRoutes(app);
+    try {
+      const res = await fetch("/api/documents/" + documentId + meta.autosave, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      const data = await res.json().catch(function () {
+        return {};
+      });
+      if (!res.ok || data.unchanged) return;
+      if (window.DocPreview && window.DocPreview.onAutosaved) {
+        window.DocPreview.onAutosaved(data);
+      }
+    } catch (_e) {}
+  }
+
   window.DocEdit = {
     open: openEditPanel,
     close: closeEditPanel,
@@ -512,7 +667,11 @@
           ? "Edit image"
           : kind === "docx"
             ? "Edit in Word"
-            : "Edit file";
+            : kind === "xlsx"
+              ? "Edit in Excel"
+              : kind === "pptx"
+                ? "Edit in PowerPoint"
+                : "Edit file";
       editBtn.setAttribute("data-edit-kind", kind);
     },
   };
@@ -520,9 +679,14 @@
   editBtn.addEventListener("click", function () {
     const preview = window.__currentPreview || {};
     if (!preview.id) return;
+    const kind = preview.kind || editBtn.getAttribute("data-edit-kind") || "";
+    if (kind === "docx" || kind === "xlsx" || kind === "pptx") {
+      launchDesktopDirect(preview.id, kind);
+      return;
+    }
     openEditPanel(
       preview.id,
-      preview.kind || editBtn.getAttribute("data-edit-kind") || ""
+      kind
     );
   });
 
@@ -546,7 +710,7 @@
       saveEdit();
       return;
     }
-    if (wordMode) return;
+    if (officeMode) return;
     if (key === "z" && !event.shiftKey) {
       event.preventDefault();
       if (activeEditor && activeEditor.undo) activeEditor.undo();

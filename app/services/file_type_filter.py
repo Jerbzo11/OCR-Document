@@ -11,6 +11,7 @@ TYPE_FILTER_OPTIONS: list[dict[str, str]] = [
     {"value": "excel", "label": "Excel"},
     {"value": "images", "label": "Images"},
     {"value": "ppt", "label": "PowerPoint"},
+    {"value": "video", "label": "Video"},
     {"value": "txt", "label": "Text (TXT)"},
     {"value": "other", "label": "Other"},
 ]
@@ -21,10 +22,11 @@ _TYPE_TO_KINDS: dict[str, set[str]] = {
     "excel": {"xlsx"},
     "images": {"image"},
     "ppt": {"pptx"},
+    "video": {"video"},
     "txt": {"txt"},
 }
 
-_KNOWN_KINDS = {"image", "pdf", "docx", "xlsx", "pptx", "txt"}
+_KNOWN_KINDS = {"image", "pdf", "docx", "xlsx", "pptx", "txt", "video"}
 
 
 def normalize_type_filter(raw: str | None) -> str:
@@ -41,6 +43,11 @@ def normalize_type_filter(raw: str | None) -> str:
         "word": "docx",
         "doc": "docx",
         "text": "txt",
+        "mp4": "video",
+        "mov": "video",
+        "mkv": "video",
+        "webm": "video",
+        "avi": "video",
     }
     key = aliases.get(key, key)
     valid = {opt["value"] for opt in TYPE_FILTER_OPTIONS}

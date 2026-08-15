@@ -37,6 +37,16 @@ class Settings(BaseSettings):
         ".xlsx",
         ".pptx",
         ".txt",
+        ".mp4",
+        ".webm",
+        ".mov",
+        ".mkv",
+        ".avi",
+        ".m4v",
+        ".wmv",
+        ".mpeg",
+        ".mpg",
+        ".3gp",
     }
 
     model_config = {

@@ -13,6 +13,9 @@ env/
 smoke_fixtures/
 uploads/_preview_cache/
 uploads/_word_edit/
+uploads/_excel_edit/
+uploads/_ppt_edit/
+uploads/_pdf_edit/
 uploads/**/broken_*.docx
 *.egg-info/
 dist/

@@ -5,7 +5,7 @@ import io
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 
 from app.models.document import Document
 
@@ -16,6 +16,30 @@ DOCX_EXTS = {".docx"}
 XLSX_EXTS = {".xlsx"}
 PPTX_EXTS = {".pptx"}
 TXT_EXTS = {".txt"}
+VIDEO_EXTS = {
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".mkv",
+    ".avi",
+    ".m4v",
+    ".wmv",
+    ".mpeg",
+    ".mpg",
+    ".3gp",
+}
+VIDEO_MIME = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".m4v": "video/x-m4v",
+    ".wmv": "video/x-ms-wmv",
+    ".mpeg": "video/mpeg",
+    ".mpg": "video/mpeg",
+    ".3gp": "video/3gpp",
+}
 TEXT_PREVIEW_KINDS = {"docx", "xlsx", "pptx", "txt"}
 
 
@@ -37,6 +61,8 @@ def preview_kind(document: Document) -> str:
         return "pptx"
     if ext in TXT_EXTS:
         return "txt"
+    if ext in VIDEO_EXTS:
+        return "video"
     return "unknown"
 
 
@@ -163,6 +189,17 @@ def build_pdf_response(path: Path, filename: str) -> StreamingResponse:
         iterator(),
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+def build_video_response(path: Path, filename: str) -> FileResponse:
+    ext = path.suffix.lower()
+    mime = VIDEO_MIME.get(ext) or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=mime,
+        filename=filename,
+        content_disposition_type="inline",
     )
 
 

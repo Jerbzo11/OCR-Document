@@ -66,7 +66,7 @@ async def save_upload(
     ext = _extension(upload.filename)
     if ext not in settings.allowed_extensions:
         raise DocumentServiceError(
-            f"Unsupported file type '{ext}'. Only pictures and documents are allowed "
+            f"Unsupported file type '{ext}'. Pictures, documents, and videos are allowed "
             "(PNG, JPG, TIFF, PDF, DOCX, XLSX, PPTX, TXT). App/program files are blocked."
         )
     if ext == ".doc":
@@ -170,11 +170,14 @@ def search_documents(
     user: User,
     query: str,
     favorites_only: bool = False,
+    folder_id: int | None = None,
 ) -> list[Document]:
     """Return documents matching filename or extracted/OCR content."""
     q = query.strip()
     if not q:
-        return list_documents(db, user, favorites_only=favorites_only)
+        return list_documents(
+            db, user, favorites_only=favorites_only, folder_id=folder_id if folder_id is not None else ...
+        )
 
     term = f"%{q}%"
     filters = [
@@ -194,6 +197,13 @@ def search_documents(
     ]
     if favorites_only:
         filters.append(Document.is_favorite.is_(True))
+    if folder_id is not None:
+        from app.services.folder_service import folder_tree_ids
+
+        tree_ids = folder_tree_ids(db, user, folder_id)
+        if not tree_ids:
+            return []
+        filters.append(Document.folder_id.in_(tree_ids))
 
     return (
         db.query(Document)
@@ -264,20 +274,33 @@ def search_suggestions(
     limit: int = 10,
     favorites_only: bool = False,
     type_filter: str | None = None,
+    folder_id: int | None = None,
 ) -> list[dict]:
     """
     Autocomplete from uploaded filenames and OCR/extracted content keywords.
+    When folder_id is set, only files inside that folder (and nested folders).
     """
     from app.services.file_type_filter import filter_documents_by_type, matches_type_filter
+    from app.services.preview_service import preview_kind
+    from app.services.folder_service import folder_tree_ids
 
     q = query.strip()
     if len(q) < 1:
         return []
 
+    tree_ids: list[int] | None = None
+    if folder_id is not None:
+        tree_ids = folder_tree_ids(db, user, folder_id)
+        if not tree_ids:
+            return []
+
     documents = filter_documents_by_type(
         list_documents(db, user, favorites_only=favorites_only),
         type_filter,
     )
+    if tree_ids is not None:
+        allowed = set(tree_ids)
+        documents = [doc for doc in documents if doc.folder_id in allowed]
     q_lower = q.lower()
     suggestions: list[dict] = []
     seen: set[str] = set()
@@ -303,6 +326,8 @@ def search_suggestions(
         name = doc.original_filename or ""
         stem = Path(name).stem
         add(name, name, "file", doc.id)
+        if preview_kind(doc) == "video":
+            continue
         if stem and stem.lower() != name.lower():
             add(stem, stem, "keyword", doc.id)
 
@@ -328,9 +353,13 @@ def search_suggestions(
     )
     if favorites_only:
         page_query = page_query.filter(Document.is_favorite.is_(True))
+    if tree_ids is not None:
+        page_query = page_query.filter(Document.folder_id.in_(tree_ids))
 
     for page, doc in page_query.limit(40).all():
         if not matches_type_filter(doc, type_filter):
+            continue
+        if preview_kind(doc) == "video":
             continue
         for hit in _content_keyword_hits(page.content or "", q, limit=2):
             add(hit, hit, "content", doc.id)
@@ -496,6 +525,14 @@ def apply_edited_bytes(
         raise DocumentServiceError(f"File exceeds maximum size of {max_mb} MB.")
     if size <= 0:
         raise DocumentServiceError("Edited file is empty.")
+
+    current_path = document_path(document)
+    if current_path.exists():
+        try:
+            if current_path.read_bytes() == data:
+                return document
+        except OSError:
+            pass
 
     # Archive the current file snapshot before replacing.
     archive = DocumentVersion(

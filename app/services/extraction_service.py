@@ -118,6 +118,19 @@ def extract_file(path: Path) -> list[tuple[int, str, str]]:
         return extract_pdf(path)
     if ext == ".txt":
         return extract_txt(path)
+    if ext in {
+        ".mp4",
+        ".webm",
+        ".mov",
+        ".mkv",
+        ".avi",
+        ".m4v",
+        ".wmv",
+        ".mpeg",
+        ".mpg",
+        ".3gp",
+    }:
+        return [(1, "", ExtractionMethod.NATIVE.value)]
     if ext in {".png", ".jpg", ".jpeg", ".tiff", ".tif"}:
         return extract_image(path)
     raise ValueError(f"Unsupported extension for extraction: {ext}")

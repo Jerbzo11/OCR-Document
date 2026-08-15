@@ -283,6 +283,8 @@ def search_shared_suggestions(
             continue
         name = doc.original_filename or ""
         add(name, name, "file", doc.id)
+        if preview_service.preview_kind(doc) == "video":
+            continue
         if share.shared_by:
             add(share.shared_by.username, share.shared_by.username, "keyword", doc.id)
 
@@ -302,6 +304,8 @@ def search_shared_suggestions(
     )
     for page, doc in pages:
         if not matches_type_filter(doc, type_filter):
+            continue
+        if preview_service.preview_kind(doc) == "video":
             continue
         for hit in document_service._content_keyword_hits(page.content or "", q, limit=2):
             add(hit, hit, "content", doc.id)

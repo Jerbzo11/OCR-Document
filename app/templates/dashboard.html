@@ -108,7 +108,7 @@
   <div class="table-toolbar">
     <form class="table-search" method="get" action="/dashboard" data-suggest="1" data-suggest-scope="all">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input type="search" name="q" value="{{ q or '' }}" placeholder="Search by filename or text..." autocomplete="off">
+      <input type="search" name="q" value="{{ q or '' }}" placeholder="{% if current_folder %}Search in {{ current_folder.name }}…{% else %}Search by filename or text...{% endif %}" autocomplete="off">
       <input type="hidden" name="type" value="{{ type_filter|default('all') }}">
       {% if current_folder %}
       <input type="hidden" name="folder" value="{{ current_folder.id }}">
@@ -133,16 +133,18 @@
         '<p>No documents yet. <a href="/upload">Upload your first file</a> or create a folder.</p>'
       ),
       page_mode='documents',
-      current_folder_id=(current_folder.id if current_folder else None)
+      current_folder_id=(current_folder.id if current_folder else None),
+      pagination=pagination,
+      pager_qs=pager_qs
   ) }}
 </section>
 
 {% include "partials/doc_modals.html" %}
-<script src="/static/js/dashboard.js?v=type1"></script>
+<script src="/static/js/dashboard.js?v=video1"></script>
 <script src="/static/js/share.js?v=share2"></script>
 <script src="/static/js/view_toggle.js?v=grid1"></script>
 <script src="/static/js/type_filter.js?v=typefilter2"></script>
 <script src="/static/js/excel_formulas_lib.js?v=xlsxformulas2"></script>
 <script src="/static/js/file_editors.js?v=xlsxfix3"></script>
-<script src="/static/js/edit_versions.js?v=xlsxfullhist1"></script>
+<script src="/static/js/edit_versions.js?v=pdf3"></script>
 {% endblock %}

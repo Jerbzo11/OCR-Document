@@ -11,7 +11,11 @@ from app.models.document import DocumentStatus
 from app.services import document_service, document_scan, editor_service, folder_service, ocr_service, preview_service, recent_service, share_service
 from app.services.docx_render import try_render_docx_to_pdf
 from app.services.xlsx_render import invalidate_xlsx_preview_cache, try_render_xlsx_to_pdf
+from app.services.pptx_render import try_render_pptx_to_pdf
 from app.services import docx_word_edit
+from app.services import xlsx_excel_edit
+from app.services import pptx_powerpoint_edit
+from app.services import pdf_word_edit
 from app.services.dashboard_stats import build_dashboard_stats, format_bytes
 from app.services.document_service import DocumentServiceError, EDITABLE_EXTS
 from app.services.editor_service import EditorServiceError
@@ -24,6 +28,16 @@ templates = Jinja2Templates(directory="app/templates")
 def _wants_json(request: Request) -> bool:
     accept = (request.headers.get("accept") or "").lower()
     return "application/json" in accept
+
+
+def _file_path_for_preview(db, user, document, version_id: int | None):
+    if not version_id:
+        return document_service.document_path(document)
+    pair = document_service.get_document_version(db, user, document.id, version_id)
+    if pair is None:
+        return None
+    _doc, version = pair
+    return document_service.version_path(document, version)
 
 
 def _extract_uploads(form) -> tuple[list, list[str]]:
@@ -237,6 +251,7 @@ async def search_suggest(
     q: str = "",
     scope: str = "all",
     type: str = "all",
+    folder: int | None = None,
 ):
     scope_key = scope.lower()
     type_key = type
@@ -260,6 +275,7 @@ async def search_suggest(
             q,
             favorites_only=favorites_only,
             type_filter=type_key,
+            folder_id=folder if scope_key == "all" else None,
         )
     }
 
@@ -327,13 +343,14 @@ async def view_document(
     document_id: int,
     db: DbSession,
     user: CurrentUser,
+    version_id: int | None = None,
 ):
     """Inline file view for images (normalized JPEG) and PDFs."""
     document = share_service.user_can_access_document(db, user, document_id)
     if document is None:
         return RedirectResponse(url="/dashboard", status_code=303)
-    path = document_service.document_path(document)
-    if not path.exists():
+    path = _file_path_for_preview(db, user, document, version_id)
+    if path is None or not path.exists():
         return HTMLResponse("File missing.", status_code=404)
 
     kind = preview_service.preview_kind(document)
@@ -341,6 +358,8 @@ async def view_document(
         return preview_service.build_image_response(path)
     if kind == "pdf":
         return preview_service.build_pdf_response(path, document.original_filename)
+    if kind == "video":
+        return preview_service.build_video_response(path, document.original_filename)
     return HTMLResponse("Preview not available for this file type.", status_code=400)
 
 
@@ -349,6 +368,7 @@ async def preview_office_html(
     document_id: int,
     db: DbSession,
     user: CurrentUser,
+    version_id: int | None = None,
 ):
     document = share_service.user_can_access_document(db, user, document_id)
     if document is None:
@@ -356,33 +376,48 @@ async def preview_office_html(
     kind = preview_service.preview_kind(document)
     if kind not in preview_service.TEXT_PREVIEW_KINDS:
         return HTMLResponse("Text preview not available for this file type.", status_code=400)
-    path = document_service.document_path(document)
-    if not path.exists():
+    path = _file_path_for_preview(db, user, document, version_id)
+    if path is None or not path.exists():
         return HTMLResponse("File missing.", status_code=404)
 
-    # Exact Word layout for DOCX via Word→PDF when available.
-    if kind == "docx":
-        pdf_path = try_render_docx_to_pdf(path)
-        if pdf_path is not None and pdf_path.exists():
-            wrapped = (
-                "<style>"
-                ".docx-exact-wrap{display:flex;flex-direction:column;gap:.55rem;min-height:calc(100vh - 280px);}"
-                ".docx-exact-note{margin:0;font:12px/1.4 DM Sans,Segoe UI,sans-serif;color:#475569;}"
-                ".docx-exact-frame{flex:1 1 auto;width:100%;min-height:calc(100vh - 300px);"
-                "border:1px solid #e2e8f0;border-radius:8px;background:#fff;}"
-                "</style>"
-                "<div class='docx-exact-wrap'>"
-                "<p class='docx-exact-note'>Exact Word preview (shapes, colors, highlights)</p>"
-                f"<iframe class='docx-exact-frame preview-frame' title='Word preview' "
-                f"src='/documents/{document_id}/preview-pdf?t={int(pdf_path.stat().st_mtime)}'></iframe>"
-                "</div>"
-            )
-            return HTMLResponse(content=wrapped)
+    version_q = f"&version_id={int(version_id)}" if version_id else ""
 
-    # Always use styled HTML grid for XLSX View.
-    # Desktop Excel→PDF often clips to print area / first pages on tall sheets.
+    def _pdf_iframe(note: str, title: str, pdf_path: Path) -> HTMLResponse:
+        wrapped = (
+            "<style>"
+            ".docx-exact-wrap{display:flex;flex-direction:column;gap:.55rem;min-height:calc(100vh - 280px);}"
+            ".docx-exact-note{margin:0;font:12px/1.4 DM Sans,Segoe UI,sans-serif;color:#475569;}"
+            ".docx-exact-frame{flex:1 1 auto;width:100%;min-height:calc(100vh - 300px);"
+            "border:1px solid #e2e8f0;border-radius:8px;background:#fff;}"
+            "</style>"
+            "<div class='docx-exact-wrap'>"
+            f"<p class='docx-exact-note'>{note}</p>"
+            f"<iframe class='docx-exact-frame preview-frame' title='{title}' "
+            f"src='/documents/{document_id}/preview-pdf?t={int(pdf_path.stat().st_mtime)}{version_q}'></iframe>"
+            "</div>"
+        )
+        return HTMLResponse(content=wrapped)
+
+    if kind == "docx":
+        pdf_path = try_render_docx_to_pdf(path, timeout_sec=20)
+        if pdf_path is not None and pdf_path.exists():
+            return _pdf_iframe(
+                "Exact Word preview (PDF)",
+                "Word preview",
+                pdf_path,
+            )
+
     if kind == "xlsx":
         return HTMLResponse(content=preview_service.xlsx_preview_html(path))
+
+    if kind == "pptx":
+        pdf_path = try_render_pptx_to_pdf(path, timeout_sec=20)
+        if pdf_path is not None and pdf_path.exists():
+            return _pdf_iframe(
+                "Exact PowerPoint preview (PDF)",
+                "PowerPoint preview",
+                pdf_path,
+            )
 
     indexed_text = None
     if kind == "docx":
@@ -401,19 +436,20 @@ async def preview_office_pdf(
     document_id: int,
     db: DbSession,
     user: CurrentUser,
+    version_id: int | None = None,
 ):
     """Exact visual preview rendered through Microsoft Word/Excel → PDF."""
     document = share_service.user_can_access_document(db, user, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
     kind = preview_service.preview_kind(document)
-    if kind not in {"docx", "xlsx"}:
+    if kind not in {"docx", "xlsx", "pptx"}:
         raise HTTPException(
             status_code=400,
-            detail="PDF preview is only for Word or Excel documents",
+            detail="PDF preview is only for Word, Excel, or PowerPoint documents",
         )
-    path = document_service.document_path(document)
-    if not path.exists():
+    path = _file_path_for_preview(db, user, document, version_id)
+    if path is None or not path.exists():
         raise HTTPException(status_code=404, detail="File missing")
 
     if kind == "docx":
@@ -424,7 +460,7 @@ async def preview_office_pdf(
                 detail="Exact Word preview unavailable. Is Microsoft Word installed?",
             )
         label = "Word"
-    else:
+    elif kind == "xlsx":
         pdf_path = try_render_xlsx_to_pdf(path)
         if pdf_path is None or not pdf_path.exists():
             raise HTTPException(
@@ -432,6 +468,14 @@ async def preview_office_pdf(
                 detail="Exact Excel preview unavailable. Is Microsoft Excel installed?",
             )
         label = "Excel"
+    else:
+        pdf_path = try_render_pptx_to_pdf(path)
+        if pdf_path is None or not pdf_path.exists():
+            raise HTTPException(
+                status_code=503,
+                detail="Exact PowerPoint preview unavailable. Is Microsoft PowerPoint installed?",
+            )
+        label = "PowerPoint"
 
     return FileResponse(
         pdf_path,
@@ -486,10 +530,15 @@ async def scan_page_image(
         data, _size = ocr_service.prepare_image_jpeg_bytes(str(path))
         return Response(content=data, media_type="image/jpeg")
 
-    if kind != "pdf":
+    pdf_source = path
+    if kind == "docx":
+        pdf_source = try_render_docx_to_pdf(path)
+        if pdf_source is None or not pdf_source.exists():
+            raise HTTPException(status_code=400, detail="Scan page preview not available")
+    elif kind != "pdf":
         raise HTTPException(status_code=400, detail="Scan page preview not available")
 
-    with pymupdf.open(str(path)) as pdf:
+    with pymupdf.open(str(pdf_source)) as pdf:
         if page_number < 1 or page_number > len(pdf):
             raise HTTPException(status_code=404, detail="Page not found")
         page = pdf[page_number - 1]
@@ -600,6 +649,56 @@ async def edit_word_status(
     return docx_word_edit.word_edit_status(user_id=user.id, document_id=document.id)
 
 
+@router.post("/api/documents/{document_id}/edit-word/autosave")
+async def edit_word_autosave(
+    document_id: int,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    try:
+        old_path = document_service.document_path(document)
+        data = docx_word_edit.snapshot_working_docx_bytes(
+            user_id=user.id, document_id=document.id
+        )
+        prev_version = int(document.edit_version or 0)
+        updated = document_service.apply_edited_bytes(
+            db,
+            user,
+            document,
+            data,
+            mime_type=(
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            ),
+        )
+        unchanged = int(updated.edit_version or 0) == prev_version
+        if not unchanged:
+            try:
+                docx_word_edit.invalidate_docx_preview_cache(old_path)
+                docx_word_edit.invalidate_docx_preview_cache(
+                    document_service.document_path(updated)
+                )
+            except Exception:
+                pass
+            background_tasks.add_task(process_document, updated.id)
+        return {
+            "ok": True,
+            "unchanged": unchanged,
+            "document": {
+                "id": updated.id,
+                "name": updated.original_filename,
+                "size_label": format_bytes(updated.file_size or 0),
+                "edit_version": updated.edit_version,
+            },
+            "history": document_service.list_edit_history(db, updated),
+        }
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
 @router.post("/api/documents/{document_id}/edit-word/finish")
 async def edit_word_finish(
     document_id: int,
@@ -659,6 +758,356 @@ async def edit_word_cancel(
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
     docx_word_edit.cleanup_word_edit_session(
+        user_id=user.id, document_id=document.id, close_word=True
+    )
+    return {"ok": True}
+
+
+@router.post("/api/documents/{document_id}/edit-excel/start")
+async def edit_excel_start(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if preview_service.preview_kind(document) != "xlsx":
+        raise HTTPException(status_code=400, detail="Excel desktop edit is only for .xlsx files.")
+    path = document_service.document_path(document)
+    try:
+        return xlsx_excel_edit.start_excel_edit_session(
+            user_id=user.id,
+            document_id=document.id,
+            source_path=path,
+            original_filename=document.original_filename,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/documents/{document_id}/edit-excel/status")
+async def edit_excel_status(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return xlsx_excel_edit.excel_edit_status(user_id=user.id, document_id=document.id)
+
+
+@router.post("/api/documents/{document_id}/edit-excel/autosave")
+async def edit_excel_autosave(
+    document_id: int,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    try:
+        old_path = document_service.document_path(document)
+        data = xlsx_excel_edit.snapshot_working_xlsx_bytes(
+            user_id=user.id, document_id=document.id
+        )
+        prev_version = int(document.edit_version or 0)
+        updated = document_service.apply_edited_bytes(
+            db,
+            user,
+            document,
+            data,
+            mime_type=(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            ),
+        )
+        unchanged = int(updated.edit_version or 0) == prev_version
+        if not unchanged:
+            try:
+                xlsx_excel_edit.invalidate_excel_preview_cache(old_path)
+                xlsx_excel_edit.invalidate_excel_preview_cache(
+                    document_service.document_path(updated)
+                )
+            except Exception:
+                pass
+            background_tasks.add_task(process_document, updated.id)
+        return {
+            "ok": True,
+            "unchanged": unchanged,
+            "document": {
+                "id": updated.id,
+                "name": updated.original_filename,
+                "size_label": format_bytes(updated.file_size or 0),
+                "edit_version": updated.edit_version,
+            },
+            "history": document_service.list_edit_history(db, updated),
+        }
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@router.post("/api/documents/{document_id}/edit-excel/finish")
+async def edit_excel_finish(
+    document_id: int,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    try:
+        old_path = document_service.document_path(document)
+        data = xlsx_excel_edit.read_working_xlsx_bytes(
+            user_id=user.id, document_id=document.id
+        )
+        updated = document_service.apply_edited_bytes(
+            db,
+            user,
+            document,
+            data,
+            mime_type=(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            ),
+        )
+    except DocumentServiceError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    try:
+        xlsx_excel_edit.invalidate_excel_preview_cache(old_path)
+        xlsx_excel_edit.invalidate_excel_preview_cache(
+            document_service.document_path(updated)
+        )
+    except Exception:
+        pass
+    xlsx_excel_edit.cleanup_excel_edit_session(user_id=user.id, document_id=document_id)
+    background_tasks.add_task(process_document, updated.id)
+    return {
+        "ok": True,
+        "document": {
+            "id": updated.id,
+            "name": updated.original_filename,
+            "size_label": format_bytes(updated.file_size or 0),
+            "edit_version": updated.edit_version,
+        },
+        "history": document_service.list_edit_history(db, updated),
+    }
+
+
+@router.post("/api/documents/{document_id}/edit-excel/cancel")
+async def edit_excel_cancel(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    xlsx_excel_edit.cleanup_excel_edit_session(
+        user_id=user.id, document_id=document.id, close_excel=True
+    )
+    return {"ok": True}
+
+
+PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+@router.post("/api/documents/{document_id}/edit-ppt/start")
+async def edit_ppt_start(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if preview_service.preview_kind(document) != "pptx":
+        raise HTTPException(status_code=400, detail="PowerPoint desktop edit is only for .pptx files.")
+    path = document_service.document_path(document)
+    try:
+        return pptx_powerpoint_edit.start_ppt_edit_session(
+            user_id=user.id,
+            document_id=document.id,
+            source_path=path,
+            original_filename=document.original_filename,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/documents/{document_id}/edit-ppt/status")
+async def edit_ppt_status(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return pptx_powerpoint_edit.ppt_edit_status(user_id=user.id, document_id=document.id)
+
+
+@router.post("/api/documents/{document_id}/edit-ppt/autosave")
+async def edit_ppt_autosave(
+    document_id: int,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    try:
+        old_path = document_service.document_path(document)
+        data = pptx_powerpoint_edit.snapshot_working_pptx_bytes(
+            user_id=user.id, document_id=document.id
+        )
+        prev_version = int(document.edit_version or 0)
+        updated = document_service.apply_edited_bytes(
+            db,
+            user,
+            document,
+            data,
+            mime_type=PPTX_MIME,
+        )
+        unchanged = int(updated.edit_version or 0) == prev_version
+        if not unchanged:
+            try:
+                pptx_powerpoint_edit.invalidate_ppt_preview_cache(old_path)
+                pptx_powerpoint_edit.invalidate_ppt_preview_cache(
+                    document_service.document_path(updated)
+                )
+            except Exception:
+                pass
+            background_tasks.add_task(process_document, updated.id)
+        return {
+            "ok": True,
+            "unchanged": unchanged,
+            "document": {
+                "id": updated.id,
+                "name": updated.original_filename,
+                "size_label": format_bytes(updated.file_size or 0),
+                "edit_version": updated.edit_version,
+            },
+            "history": document_service.list_edit_history(db, updated),
+        }
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@router.post("/api/documents/{document_id}/edit-ppt/cancel")
+async def edit_ppt_cancel(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    pptx_powerpoint_edit.cleanup_ppt_edit_session(
+        user_id=user.id, document_id=document.id, close_ppt=True
+    )
+    return {"ok": True}
+
+
+PDF_MIME = "application/pdf"
+
+
+@router.post("/api/documents/{document_id}/edit-pdf/start")
+async def edit_pdf_start(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    if preview_service.preview_kind(document) != "pdf":
+        raise HTTPException(status_code=400, detail="PDF desktop edit is only for .pdf files.")
+    path = document_service.document_path(document)
+    try:
+        return pdf_word_edit.start_pdf_edit_session(
+            user_id=user.id,
+            document_id=document.id,
+            source_path=path,
+            original_filename=document.original_filename,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/documents/{document_id}/edit-pdf/status")
+async def edit_pdf_status(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return pdf_word_edit.pdf_edit_status(user_id=user.id, document_id=document.id)
+
+
+@router.post("/api/documents/{document_id}/edit-pdf/autosave")
+async def edit_pdf_autosave(
+    document_id: int,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    try:
+        data = pdf_word_edit.snapshot_working_pdf_bytes(
+            user_id=user.id, document_id=document.id
+        )
+        prev_version = int(document.edit_version or 0)
+        updated = document_service.apply_edited_bytes(
+            db,
+            user,
+            document,
+            data,
+            mime_type=PDF_MIME,
+        )
+        unchanged = int(updated.edit_version or 0) == prev_version
+        if not unchanged:
+            background_tasks.add_task(process_document, updated.id)
+        return {
+            "ok": True,
+            "unchanged": unchanged,
+            "document": {
+                "id": updated.id,
+                "name": updated.original_filename,
+                "size_label": format_bytes(updated.file_size or 0),
+                "edit_version": updated.edit_version,
+            },
+            "history": document_service.list_edit_history(db, updated),
+        }
+    except Exception as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+
+@router.post("/api/documents/{document_id}/edit-pdf/cancel")
+async def edit_pdf_cancel(
+    document_id: int,
+    db: DbSession,
+    user: CurrentUser,
+):
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    pdf_word_edit.cleanup_pdf_edit_session(
         user_id=user.id, document_id=document.id, close_word=True
     )
     return {"ok": True}

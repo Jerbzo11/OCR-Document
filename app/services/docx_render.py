@@ -148,14 +148,28 @@ def render_docx_to_pdf(docx_path: Path, *, force: bool = False) -> Path:
         raise
 
 
-def try_render_docx_to_pdf(docx_path: Path) -> Path | None:
+def try_render_docx_to_pdf(
+    docx_path: Path, *, timeout_sec: float | None = 20
+) -> Path | None:
     """Best-effort render; returns None when Word is unavailable or export fails."""
     if sys.platform != "win32":
         return None
     if not word_available():
         return None
+    cached = cached_pdf_path(docx_path)
+    if cached.exists():
+        return cached
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+
     try:
-        return render_docx_to_pdf(docx_path)
+        if timeout_sec is None:
+            return render_docx_to_pdf(docx_path)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(render_docx_to_pdf, docx_path)
+            return future.result(timeout=timeout_sec)
+    except FuturesTimeout:
+        logger.warning("DOCX PDF preview timed out after %.0fs", timeout_sec or 0)
+        return None
     except Exception as exc:
         logger.warning("DOCX exact preview unavailable: %s", exc)
         return None

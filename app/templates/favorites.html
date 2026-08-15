@@ -74,16 +74,18 @@
       rows,
       empty_query_message=('No favorites match “' ~ q ~ '”.') if q else None,
       empty_default_html='<p>No favorites yet. Open <a href="/dashboard">My Documents</a> and click the star icon.</p>',
-      page_mode='favorites'
+      page_mode='favorites',
+      pagination=pagination,
+      pager_qs=pager_qs
   ) }}
 </section>
 
 {% include "partials/doc_modals.html" %}
-<script src="/static/js/dashboard.js?v=type1"></script>
+<script src="/static/js/dashboard.js?v=video1"></script>
 <script src="/static/js/share.js?v=share2"></script>
 <script src="/static/js/view_toggle.js?v=grid1"></script>
 <script src="/static/js/type_filter.js?v=typefilter2"></script>
 <script src="/static/js/excel_formulas_lib.js?v=xlsxformulas2"></script>
 <script src="/static/js/file_editors.js?v=xlsxfix3"></script>
-<script src="/static/js/edit_versions.js?v=xlsxfullhist1"></script>
+<script src="/static/js/edit_versions.js?v=pdf3"></script>
 {% endblock %}

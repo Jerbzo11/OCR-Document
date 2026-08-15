@@ -102,25 +102,33 @@ def start_word_edit_session(
         raise FileNotFoundError("Document file is missing.")
 
     work = working_docx_path(user_id, document_id)
-    shutil.copy2(source_path, work)
-    st = work.stat()
-    meta = {
-        "document_id": document_id,
-        "user_id": user_id,
-        "original_filename": original_filename,
-        "started_at": time.time(),
-        "source_size": source_path.stat().st_size,
-        "work_mtime_ns": st.st_mtime_ns,
-        "work_size": st.st_size,
-    }
-    _write_meta(user_id, document_id, meta)
+    if not work.exists():
+        shutil.copy2(source_path, work)
+        st = work.stat()
+        meta = {
+            "document_id": document_id,
+            "user_id": user_id,
+            "original_filename": original_filename,
+            "started_at": time.time(),
+            "source_size": source_path.stat().st_size,
+            "work_mtime_ns": st.st_mtime_ns,
+            "work_size": st.st_size,
+        }
+        _write_meta(user_id, document_id, meta)
+    else:
+        st = work.stat()
+        meta = _read_meta(user_id, document_id) or {
+            "document_id": document_id,
+            "user_id": user_id,
+            "original_filename": original_filename,
+        }
     open_docx_in_word(work)
     return {
         "ok": True,
         "mode": "word_desktop",
         "filename": original_filename,
         "work_size": st.st_size,
-        "started_at": meta["started_at"],
+        "started_at": meta.get("started_at") or time.time(),
     }
 
 
@@ -140,6 +148,56 @@ def word_edit_status(*, user_id: int, document_id: int) -> dict:
         "work_size": st.st_size,
         "filename": meta.get("original_filename") or work.name,
     }
+
+
+def _save_in_word(path: Path) -> bool:
+    """Save the open Word document without closing it."""
+    try:
+        import pythoncom
+        import win32com.client
+
+        pythoncom.CoInitialize()
+        word = win32com.client.Dispatch("Word.Application")
+        word.DisplayAlerts = 0
+        full = str(path.resolve())
+        for doc in list(word.Documents):
+            try:
+                if str(Path(doc.FullName).resolve()).lower() != full.lower():
+                    continue
+                doc.Save()
+                return True
+            except Exception:
+                continue
+    except Exception as exc:
+        logger.info("Could not save via Word COM: %s", exc)
+    return False
+
+
+def snapshot_working_docx_bytes(*, user_id: int, document_id: int) -> bytes:
+    """Read current Word edits without closing the document (for autosave)."""
+    work = working_docx_path(user_id, document_id)
+    if not work.exists():
+        raise FileNotFoundError("No active Word edit session for this document.")
+
+    _save_in_word(work)
+    last_err: Exception | None = None
+    for _ in range(12):
+        try:
+            data = work.read_bytes()
+            if len(data) > 0:
+                st = work.stat()
+                meta = _read_meta(user_id, document_id) or {}
+                meta["work_mtime_ns"] = st.st_mtime_ns
+                meta["work_size"] = st.st_size
+                _write_meta(user_id, document_id, meta)
+                return data
+        except Exception as exc:
+            last_err = exc
+            time.sleep(0.25)
+    raise RuntimeError(
+        "Could not autosave the Word file."
+        + (f" ({last_err})" if last_err else "")
+    )
 
 
 def _save_and_close_in_word(path: Path) -> None:

@@ -4,8 +4,8 @@
   <div>
     <h1>Upload documents</h1>
     <p class="subtitle">
-      Drag files or whole folders here. Only pictures and documents are kept
-      (PNG, JPG, TIFF, PDF, DOCX, XLSX, PPTX). Folder structure is preserved.
+      Drag files or whole folders here. Pictures, documents, and videos are kept
+      (PNG, JPG, TIFF, PDF, DOCX, XLSX, PPTX, MP4, and more). Folder structure is preserved.
       {% if current_folder %}
       Uploading into <strong>{{ current_folder.name }}</strong>.
       {% endif %}
@@ -30,7 +30,7 @@
       </svg>
     </span>
     <span class="file-drop-title" id="file-drop-title">Drag files or folders here</span>
-    <span class="file-drop-hint" id="file-drop-hint">Pictures &amp; documents only · structure kept · no size limit</span>
+    <span class="file-drop-hint" id="file-drop-hint">Pictures, documents &amp; videos · structure kept · no size limit</span>
     <ul class="file-drop-list" id="file-drop-list" hidden></ul>
     <div class="file-drop-actions">
       <button type="button" class="btn btn-secondary btn-small" id="pick-files-btn">Choose files</button>
@@ -40,7 +40,7 @@
       type="file"
       id="file-input"
       multiple
-      accept=".png,.jpg,.jpeg,.tiff,.tif,.pdf,.docx,.xlsx,.pptx,.txt"
+      accept=".png,.jpg,.jpeg,.tiff,.tif,.pdf,.docx,.xlsx,.pptx,.txt,.mp4,.webm,.mov,.mkv,.avi,.m4v,.wmv,.mpeg,.mpg,.3gp"
       hidden
     >
     <input type="file" id="folder-input" webkitdirectory directory multiple hidden>
@@ -49,5 +49,5 @@
   <p class="file-drop-error" id="file-drop-error" hidden></p>
   <button type="submit" class="btn btn-primary" id="upload-submit" disabled>Upload</button>
 </form>
-<script src="/static/js/upload.js?v=nolimit1"></script>
+<script src="/static/js/upload.js?v=video1"></script>
 {% endblock %}

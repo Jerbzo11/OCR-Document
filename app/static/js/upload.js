@@ -25,6 +25,16 @@
     ".xlsx",
     ".pptx",
     ".txt",
+    ".mp4",
+    ".webm",
+    ".mov",
+    ".mkv",
+    ".avi",
+    ".m4v",
+    ".wmv",
+    ".mpeg",
+    ".mpg",
+    ".3gp",
   ]);
   let dragDepth = 0;
   /** @type {{ file: File, relativePath: string }[]} */

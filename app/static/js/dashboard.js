@@ -125,7 +125,10 @@
   }
 
   const scanBtn = document.getElementById("preview-scan");
+  const historyListEl = document.getElementById("preview-history-list");
+  const autosaveStatusEl = document.getElementById("preview-autosave-status");
   let currentPreview = { id: null, name: null, kind: null };
+  let viewingVersionId = null;
 
   function closePreview() {
     if (!panel || !backdrop) return;
@@ -139,7 +142,12 @@
       scanBtn.disabled = false;
       scanBtn.textContent = "Scan";
     }
-    if (window.DocEdit) window.DocEdit.updateButton({ canEdit: false });
+    if (autosaveStatusEl) {
+      autosaveStatusEl.hidden = true;
+      autosaveStatusEl.textContent = "";
+    }
+    if (historyListEl) historyListEl.innerHTML = "";
+    viewingVersionId = null;
     if (commentsThread) commentsThread.innerHTML = "";
     if (commentInput) commentInput.value = "";
     if (commentsCount) commentsCount.textContent = "0";
@@ -183,6 +191,7 @@
       xlsx: "XLSX Spreadsheet",
       pptx: "Presentation",
       txt: "Text File",
+      video: "Video",
     };
     return map[kind] || ((kind || "file").toUpperCase() + " file");
   }
@@ -847,14 +856,16 @@
       window.DocEdit.updateButton({ canEdit: !!canEdit, kind: kind });
     }
     if (scanBtn) {
-      scanBtn.hidden = false;
-      scanBtn.disabled = false;
+      scanBtn.hidden = kind === "video";
+      scanBtn.disabled = kind === "video";
       scanBtn.textContent = "Scan";
     }
     setPreviewTab("preview");
+    viewingVersionId = null;
     bodyEl.innerHTML = '<p class="muted">Loading preview…</p>';
     loadComments(id);
     startCommentsPoll();
+    loadPreviewHistory(id);
     // Track owned-document opens for Recent tab.
     fetch("/api/documents/" + id + "/open", {
       method: "POST",
@@ -867,13 +878,31 @@
     panel.setAttribute("aria-hidden", "false");
     document.body.classList.add("preview-open");
 
+    await loadPreviewBody();
+  }
+
+  function previewFileQuery() {
+    const parts = ["t=" + Date.now()];
+    if (viewingVersionId) parts.push("version_id=" + encodeURIComponent(viewingVersionId));
+    return "?" + parts.join("&");
+  }
+
+  async function loadPreviewBody() {
+    if (!bodyEl || !currentPreview.id) return;
+    const id = currentPreview.id;
+    const kind = currentPreview.kind;
+    const name = currentPreview.name;
+    const q = previewFileQuery();
+
     if (kind === "image") {
       bodyEl.innerHTML =
         '<div class="preview-media" id="scan-stage">' +
         '<div class="scan-image-wrap">' +
         '<img id="scan-base-image" src="/documents/' +
         id +
-        '/view" alt="' +
+        "/view" +
+        q +
+        '" alt="' +
         (name || "Image").replace(/"/g, "&quot;") +
         '">' +
         '<div class="scan-overlay" id="scan-overlay"></div>' +
@@ -886,8 +915,23 @@
       bodyEl.innerHTML =
         '<iframe class="preview-frame" id="pdf-frame" src="/documents/' +
         id +
-        '/view" title="PDF preview"></iframe>' +
+        "/view" +
+        q +
+        '" title="PDF preview"></iframe>' +
         '<div class="scan-results" id="scan-results" hidden></div>';
+      return;
+    }
+
+    if (kind === "video") {
+      if (scanBtn) scanBtn.hidden = true;
+      bodyEl.innerHTML =
+        '<div class="preview-media preview-video-wrap">' +
+        '<video class="preview-video" controls preload="metadata" src="/documents/' +
+        id +
+        "/view" +
+        q +
+        '">Your browser cannot play this video. Use Download.</video>' +
+        "</div>";
       return;
     }
 
@@ -896,18 +940,24 @@
         bodyEl.innerHTML =
           '<p class="muted">' +
           (kind === "docx"
-            ? "Loading exact Word preview (shapes, colors, highlights)…"
+            ? "Loading Word preview…"
             : kind === "xlsx"
-              ? "Loading spreadsheet preview (cells, colors, formats)…"
-              : "Loading preview…") +
+              ? "Loading spreadsheet preview…"
+              : kind === "pptx"
+                ? "Loading PowerPoint preview…"
+                : "Loading preview…") +
           "</p>";
-        const res = await fetch(
-          "/documents/" + id + "/preview-html?t=" + Date.now(),
-          {
-            credentials: "same-origin",
-            cache: "no-store",
-          }
-        );
+        const ctrl = new AbortController();
+        const waitMs = kind === "docx" || kind === "pptx" ? 25000 : 8000;
+        const timer = setTimeout(function () {
+          ctrl.abort();
+        }, waitMs);
+        const res = await fetch("/documents/" + id + "/preview-html" + q, {
+          credentials: "same-origin",
+          cache: "no-store",
+          signal: ctrl.signal,
+        });
+        clearTimeout(timer);
         const html = await res.text();
         if (!res.ok) {
           bodyEl.innerHTML = "<p class='alert alert-error'>Could not preview this file.</p>";
@@ -928,6 +978,129 @@
     bodyEl.innerHTML =
       "<p class='muted'>No in-app preview for this file type. Use Download.</p>";
   }
+
+  function renderPreviewHistory(data) {
+    if (!historyListEl) return;
+    const current = data.current || {};
+    const versions = data.versions || [];
+    let html = "";
+    const currentActive = !viewingVersionId;
+    html +=
+      '<button type="button" class="preview-history-item' +
+      (currentActive ? " is-active" : "") +
+      '" data-history-current="1">' +
+      "<strong>" +
+      escapeHtml(current.filename || "Current file") +
+      "</strong><small>" +
+      escapeHtml(current.label || "Current") +
+      " · " +
+      escapeHtml(current.size_label || "") +
+      "</small></button>";
+    versions.forEach(function (v) {
+      const active = String(viewingVersionId) === String(v.id);
+      html +=
+        '<button type="button" class="preview-history-item' +
+        (active ? " is-active" : "") +
+        '" data-version-id="' +
+        encodeURIComponent(v.id) +
+        '"><strong>' +
+        escapeHtml(v.filename || v.label || "Version") +
+        "</strong><small>" +
+        escapeHtml(v.label || "") +
+        " · " +
+        escapeHtml(v.created_label || "") +
+        " · " +
+        escapeHtml(v.size_label || "") +
+        "</small></button>";
+    });
+    if (!versions.length) {
+      html += '<p class="muted">No previous versions yet. Edit to create Editedv1.</p>';
+    }
+    historyListEl.innerHTML = html;
+  }
+
+  async function loadPreviewHistory(documentId) {
+    if (!historyListEl || !documentId) return;
+    historyListEl.innerHTML = '<p class="muted">Loading history…</p>';
+    try {
+      const res = await fetch("/api/documents/" + documentId + "/versions", {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) throw new Error("history");
+      const data = await res.json();
+      renderPreviewHistory(data);
+    } catch (_e) {
+      historyListEl.innerHTML = '<p class="muted">Could not load history.</p>';
+    }
+  }
+
+  if (historyListEl) {
+    historyListEl.addEventListener("click", function (event) {
+      const item = event.target.closest(".preview-history-item");
+      if (!item || !currentPreview.id) return;
+      const vid = item.getAttribute("data-version-id");
+      viewingVersionId = vid || null;
+      historyListEl.querySelectorAll(".preview-history-item").forEach(function (el) {
+        el.classList.toggle("is-active", el === item);
+      });
+      if (downloadEl) {
+        downloadEl.href = vid
+          ? "/api/documents/" +
+            currentPreview.id +
+            "/versions/" +
+            vid +
+            "/download"
+          : "/documents/" + currentPreview.id + "/download";
+      }
+      loadPreviewBody();
+    });
+  }
+
+  window.DocPreview = {
+    reloadHistory: function () {
+      if (currentPreview.id) loadPreviewHistory(currentPreview.id);
+    },
+    reloadBody: function () {
+      viewingVersionId = null;
+      if (downloadEl && currentPreview.id) {
+        downloadEl.href = "/documents/" + currentPreview.id + "/download";
+      }
+      loadPreviewBody();
+      if (currentPreview.id) loadPreviewHistory(currentPreview.id);
+    },
+    onAutosaved: function (payload) {
+      const doc = (payload && payload.document) || {};
+      if (doc.name) {
+        currentPreview.name = doc.name;
+        if (titleEl) titleEl.textContent = doc.name;
+      }
+      if (doc.size_label) {
+        currentPreview.sizeLabel = doc.size_label;
+        if (metaEl) {
+          metaEl.textContent =
+            kindDisplayLabel(currentPreview.kind) + " · " + doc.size_label;
+        }
+      }
+      if (autosaveStatusEl) {
+        autosaveStatusEl.hidden = false;
+        autosaveStatusEl.textContent =
+          "Auto-saved " + (doc.name || "file") + " · history updated";
+      }
+      if (payload && payload.history) renderPreviewHistory(payload.history);
+      if (!viewingVersionId) loadPreviewBody();
+    },
+    setAutosaveStatus: function (text) {
+      if (!autosaveStatusEl) return;
+      if (!text) {
+        autosaveStatusEl.hidden = true;
+        autosaveStatusEl.textContent = "";
+        return;
+      }
+      autosaveStatusEl.hidden = false;
+      autosaveStatusEl.textContent = text;
+    },
+  };
 
   function escapeHtml(value) {
     return String(value || "")
@@ -1121,74 +1294,130 @@
           window.addEventListener("resize", paint);
         });
       } else if (data.overlay_mode === "text") {
-        // Highlight matching text inside office HTML / Excel grid preview.
+        // Highlight matching text inside office HTML / Excel grid / TXT preview.
         const preview = document.getElementById("office-preview");
         if (preview) {
+          preview.querySelectorAll("mark.scan-text-hit").forEach(function (el) {
+            const parent = el.parentNode;
+            if (!parent) return;
+            parent.replaceChild(document.createTextNode(el.textContent || ""), el);
+            parent.normalize();
+          });
+          preview.querySelectorAll(".scan-text-hit").forEach(function (el) {
+            el.classList.remove("scan-text-hit", "scan-blank-signature");
+          });
+
           const needles = [];
           findings.forEach(function (f) {
             const t = (f.text || "").trim();
-            if (t) needles.push(t);
+            if (t && t.length <= 120) needles.push(t);
             const msg = f.message || "";
-            // Prefer the matched token quoted in the message, e.g. 'Signature'
             const preferred = msg.match(/:\s*"([^"]{1,80})"|:\s*'([^']{1,80})'/);
             if (preferred) {
               const inner = (preferred[1] || preferred[2] || "").trim();
               if (inner) needles.push(inner);
             }
+            const ft = String(f.type || "");
+            if (ft.indexOf("signature") >= 0 || ft === "unsigned") {
+              needles.push("signature", "sign here", "unsigned", "lacking", "printed signature");
+            }
+            if (ft.indexOf("logo") >= 0 || ft === "fake_logo") {
+              needles.push("logo", "fake logo");
+            }
+            if (ft.indexOf("qr") >= 0) {
+              needles.push("QR", "QR code");
+            }
+            if (ft === "unofficial_document" || ft === "photocopy_not_original" || ft === "forged_document") {
+              needles.push("unofficial", "specimen", "void", "photocopy", "xerox", "not official", "sample");
+            }
           });
           const uniqueNeedles = [];
           const seenN = {};
           needles.forEach(function (n) {
-            const key = n.toLowerCase();
-            if (!key || seenN[key]) return;
-            seenN[key] = true;
-            uniqueNeedles.push(n);
+            const key = String(n).trim();
+            if (key.length < 3) return;
+            const lk = key.toLowerCase();
+            if (seenN[lk]) return;
+            seenN[lk] = true;
+            uniqueNeedles.push(key);
+          });
+          uniqueNeedles.sort(function (a, b) {
+            return b.length - a.length;
           });
 
-          function isHit(content) {
-            const c = (content || "").trim();
-            if (!c) return false;
-            const cl = c.toLowerCase();
-            return uniqueNeedles.some(function (t) {
-              const tl = String(t).toLowerCase();
-              return tl && (cl === tl || cl.indexOf(tl) !== -1);
-            });
+          function escapeReg(s) {
+            return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
           }
 
-          // Clear previous hits
-          preview.querySelectorAll(".scan-text-hit").forEach(function (el) {
-            el.classList.remove("scan-text-hit");
-          });
-
-          let firstHit = null;
-          // Excel grid cells + generic office paragraphs
-          preview
-            .querySelectorAll("td, th, p, h3, .xlsx-table td")
-            .forEach(function (el) {
-              // Skip sheet chrome headers like A,B,C / row numbers
-              if (el.classList.contains("xlsx-colh") || el.classList.contains("xlsx-rowh") || el.classList.contains("xlsx-corner")) {
-                return;
+          if (uniqueNeedles.length) {
+            const pattern = new RegExp(
+              uniqueNeedles.map(escapeReg).join("|"),
+              "gi"
+            );
+            const walker = document.createTreeWalker(
+              preview,
+              NodeFilter.SHOW_TEXT,
+              {
+                acceptNode: function (node) {
+                  const parent = node.parentElement;
+                  if (!parent) return NodeFilter.FILTER_REJECT;
+                  const tag = parent.tagName;
+                  if (tag === "SCRIPT" || tag === "STYLE" || tag === "TEXTAREA") {
+                    return NodeFilter.FILTER_REJECT;
+                  }
+                  if (parent.closest("iframe, .xlsx-colh, .xlsx-rowh, .xlsx-corner")) {
+                    return NodeFilter.FILTER_REJECT;
+                  }
+                  if (!node.nodeValue || !node.nodeValue.trim()) {
+                    return NodeFilter.FILTER_REJECT;
+                  }
+                  return NodeFilter.FILTER_ACCEPT;
+                },
               }
-              if (isHit(el.textContent || "")) {
-                el.classList.add("scan-text-hit");
-                // Stronger mark for blank/missing signature fields
-                const content = (el.textContent || "").trim().toLowerCase();
+            );
+            const textNodes = [];
+            while (walker.nextNode()) textNodes.push(walker.currentNode);
+
+            let firstHit = null;
+            textNodes.forEach(function (node) {
+              const text = node.nodeValue || "";
+              pattern.lastIndex = 0;
+              if (!pattern.test(text)) return;
+              pattern.lastIndex = 0;
+              const frag = document.createDocumentFragment();
+              let last = 0;
+              let match;
+              while ((match = pattern.exec(text))) {
+                if (match.index > last) {
+                  frag.appendChild(document.createTextNode(text.slice(last, match.index)));
+                }
+                const mark = document.createElement("mark");
+                mark.className = "scan-text-hit";
+                const hitText = match[0];
+                const low = hitText.toLowerCase();
                 const isBlankSig = findings.some(function (f) {
                   const ft = String(f.type || "");
-                  const fx = String(f.text || "").trim().toLowerCase();
                   return (
                     (ft === "missing_signature" || ft === "blank_signature_line") &&
-                    fx &&
-                    (content === fx || content.indexOf(fx) !== -1)
+                    (low.indexOf("sign") >= 0 || low.indexOf("lack") >= 0 || low === "unsigned")
                   );
                 });
-                if (isBlankSig) el.classList.add("scan-blank-signature");
-                if (!firstHit) firstHit = el;
+                if (isBlankSig) mark.classList.add("scan-blank-signature");
+                mark.textContent = hitText;
+                frag.appendChild(mark);
+                if (!firstHit) firstHit = mark;
+                last = match.index + hitText.length;
+                if (match.index === pattern.lastIndex) pattern.lastIndex += 1;
               }
+              if (last < text.length) {
+                frag.appendChild(document.createTextNode(text.slice(last)));
+              }
+              if (node.parentNode) node.parentNode.replaceChild(frag, node);
             });
 
-          if (firstHit && firstHit.scrollIntoView) {
-            firstHit.scrollIntoView({ block: "center", behavior: "smooth" });
+            if (firstHit && firstHit.scrollIntoView) {
+              firstHit.scrollIntoView({ block: "center", behavior: "smooth" });
+            }
           }
         }
       }

@@ -29,6 +29,7 @@ def kind_label(kind: str) -> str:
         "xlsx": "Spreadsheet",
         "pptx": "Presentation",
         "txt": "Text",
+        "video": "Video",
         "unknown": "File",
     }.get(kind, "File")
 

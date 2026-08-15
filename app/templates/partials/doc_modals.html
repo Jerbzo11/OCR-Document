@@ -4,6 +4,7 @@
     <div class="preview-heading">
       <h2 id="preview-title">Preview</h2>
       <p class="muted" id="preview-meta"></p>
+      <p class="muted" id="preview-autosave-status" hidden></p>
     </div>
     <button type="button" class="btn btn-ghost" id="preview-close" aria-label="Close preview">Close</button>
   </header>
@@ -15,7 +16,18 @@
 
   <div class="preview-tab-panels">
     <div class="preview-tab-panel is-active" id="panel-preview" role="tabpanel" data-panel="preview">
-      <div class="preview-body" id="preview-body"></div>
+      <div class="preview-split">
+        <div class="preview-body" id="preview-body"></div>
+        <aside class="preview-history-pane" aria-label="Version history">
+          <header>
+            <h3>History versions</h3>
+            <p class="muted">Click a version to view it</p>
+          </header>
+          <div class="preview-history-list" id="preview-history-list">
+            <p class="muted">Loading history…</p>
+          </div>
+        </aside>
+      </div>
     </div>
 
     <div class="preview-tab-panel" id="panel-comments" role="tabpanel" data-panel="comments" hidden>

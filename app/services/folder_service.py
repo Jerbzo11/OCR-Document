@@ -56,6 +56,30 @@ def list_folders(
     return query.order_by(Folder.name.asc()).all()
 
 
+def folder_tree_ids(db: Session, user: User, folder_id: int) -> list[int]:
+    """The folder and all nested subfolders the user owns (not trashed)."""
+    root = get_user_folder(db, user, folder_id)
+    if root is None:
+        return []
+    ids = [root.id]
+    queue = [root.id]
+    while queue:
+        parent_id = queue.pop()
+        children = (
+            db.query(Folder.id)
+            .filter(
+                Folder.user_id == user.id,
+                Folder.parent_id == parent_id,
+                Folder.deleted_at.is_(None),
+            )
+            .all()
+        )
+        for (child_id,) in children:
+            ids.append(child_id)
+            queue.append(child_id)
+    return ids
+
+
 def list_trash_folders(db: Session, user: User) -> list[Folder]:
     """Top-level trashed folders (parent not also in trash)."""
     folders = (

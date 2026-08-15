@@ -2,7 +2,7 @@
 
 Multi-user web document manager built with **FastAPI**, **Jinja2**, **SQLite**, and **PaddleOCR**.
 
-Upload images, PDFs, Word (`.docx`), Excel (`.xlsx`), and PowerPoint (`.pptx`). The app extracts searchable text per user (native extraction when available, PaddleOCR for images and scanned PDFs), then lets you organize, preview, favorite, share, and search your files — including a mobile-friendly Android layout.
+Upload images, PDFs, Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), text, and video (storage only). The app extracts searchable text per user (native extraction when available, PaddleOCR for images and scanned PDFs), then lets you organize, preview, favorite, share, and search your files — including a mobile-friendly Android layout.
 
 ---
 
@@ -26,13 +26,20 @@ Upload images, PDFs, Word (`.docx`), Excel (`.xlsx`), and PowerPoint (`.pptx`). 
 ## Features
 
 - Register / login / logout with signed HTTP-only session cookies
-- Per-user library: upload, folders, list, preview, download, delete, retry OCR
+- Per-user library: upload, folders, list/grid, download, Trash (soft-delete / restore / purge)
 - Text extraction pipeline: `pending` → `processing` → `ready` / `failed`
 - English OCR via PaddleOCR 3.x (CPU, mobile models)
-- Search by filename or extracted page content
+- Search by filename or extracted page content; suggestions; **folder-scoped search** inside a folder
+- Type filter (Word, PDF, Excel, images, PowerPoint, video, text)
+- Pagination: 12 items per page, with page numbers when there are more than 12
 - Favorites, Recent (opened files), Shared with me
 - Share documents with other users + comments + unread notifications
+- Light/dark theme
 - Image/PDF scan preview with Download and Scan actions
+- Desktop Microsoft Office edit + autosave for Word / Excel / PowerPoint (Windows)
+- DOCX and PPTX **View as PDF** (Office export, cached; request timeout so the UI does not hang)
+- In-app PDF editor (does not open Word)
+- Video upload for **storage only** (in-app player; search by **filename only**, no OCR)
 - Responsive UI with mobile top bar, drawer sidebar, and bottom navigation
 
 ---
@@ -76,6 +83,7 @@ Install from `requirements.txt` after PaddlePaddle (see [Installation](#installa
 | `pillow` | Image handling / resize before OCR |
 | `paddleocr` | OCR engine |
 | `paddlepaddle` | Deep-learning backend for PaddleOCR (**install separately**, CPU build) |
+| `pywin32` | Windows COM for Word / Excel / PowerPoint preview and desktop edit (optional elsewhere) |
 
 ---
 
@@ -124,7 +132,7 @@ cp .env.example .env
 | `SECRET_KEY` | Strongly recommended | insecure placeholder | Signs session cookies — **change in production** |
 | `DATABASE_URL` | No | `sqlite:///.../docmanager.db` | SQLAlchemy database URL |
 | `UPLOAD_DIR` | No | `./uploads` | Where uploaded files are stored |
-| `MAX_UPLOAD_SIZE` | No | `26214400` (25 MB) | Max upload size in bytes |
+| `MAX_UPLOAD_SIZE` | No | `0` (unlimited) | Max upload size in bytes; `0` means no app-level cap |
 
 ---
 
@@ -143,6 +151,7 @@ The app is primarily a **server-rendered web UI**. JSON endpoints support the in
 | GET | `/favorites` | Favorites |
 | GET | `/recent` | Recently opened |
 | GET | `/shared` | Shared with me |
+| GET | `/trash` | Trash |
 | GET | `/upload` | Upload page |
 | GET | `/documents/{id}` | Document detail / preview shell |
 | GET | `/documents/{id}/view` | File stream / view |
@@ -157,13 +166,16 @@ The app is primarily a **server-rendered web UI**. JSON endpoints support the in
 | POST | `/api/documents` | Upload document(s) |
 | POST | `/api/folders` | Create folder |
 | GET | `/api/documents/status` | Poll indexing status |
-| GET | `/api/search/suggest` | Search suggestions |
+| GET | `/api/search/suggest` | Search suggestions (`q`, `scope`, `type`, optional `folder`) |
 | POST | `/api/documents/{id}/open` | Record recent open |
 | POST | `/documents/{id}/favorite` | Toggle favorite |
 | POST | `/documents/{id}/scan` | Run / refresh scan boxes |
-| POST | `/documents/{id}/delete` | Delete document |
+| POST | `/documents/{id}/delete` | Move document to Trash |
 | POST | `/documents/{id}/retry` | Retry failed OCR |
-| POST | `/folders/{id}/delete` | Delete folder |
+| POST | `/api/documents/{id}/edit-word/*` | Desktop Word edit / autosave (Windows) |
+| POST | `/api/documents/{id}/edit-excel/*` | Desktop Excel edit / autosave (Windows) |
+| POST | `/api/documents/{id}/edit-ppt/*` | Desktop PowerPoint edit / autosave (Windows) |
+| POST | `/folders/{id}/delete` | Move folder to Trash |
 | GET | `/api/users/suggest` | Find users to share with |
 | POST | `/api/documents/{id}/share` | Share a document |
 | GET | `/api/documents/{id}/shares` | List shares |
@@ -316,12 +328,14 @@ OCR models used: lightweight **PP-OCRv5 mobile** detector + **English** recogniz
 |------|------------|------------|
 | Images | `.png`, `.jpg`, `.jpeg`, `.tiff`, `.tif` | PaddleOCR |
 | PDF | `.pdf` | Native text if enough text per page, else OCR |
-| Word | `.docx` | Native (`python-docx`) |
+| Word | `.docx` | Native (`python-docx`); View as PDF via Word when available |
 | Excel | `.xlsx` | Native (`openpyxl`) |
-| PowerPoint | `.pptx` | Native (`python-pptx`) |
+| PowerPoint | `.pptx` | Native (`python-pptx`); View as PDF via PowerPoint when available |
+| Text | `.txt` | Native |
+| Video | `.mp4`, `.webm`, `.mov`, `.mkv`, `.avi`, `.m4v`, `.wmv`, `.mpeg`, `.mpg`, `.3gp` | None (storage + filename search only) |
 
 - Legacy `.doc` / `.xls` / `.ppt` are **not** supported.  
-- Default max upload size: **25 MB**.
+- Default max upload size: **unlimited** (`MAX_UPLOAD_SIZE=0`).
 
 ---
 
@@ -364,12 +378,13 @@ README.md
 - **Search is MVP-grade** — SQLite `LIKE` / `ILIKE`, not full-text search (FTS5/Postgres FTS). Slower and less smart as data grows.
 - **No real OCR worker queue** — FastAPI `BackgroundTasks` runs in-process. Concurrent heavy uploads can slow or block the app process.
 - **CPU OCR is slow** — first model download is long; large multi-page scanned PDFs can take minutes. No GPU path configured by default.
-- **Filter UI stubs** — “All Types” / some sort controls are still decorative; listing is effectively newest-first in code.
-- **Trash / Premium / theme** — shown in UI as coming soon or disabled.
+- **Sort UI** — “Newest First” is still a label; listing is newest-first in code.
+- **Premium / Upgrade Storage** — promotional UI only.
 - **SQLite concurrency** — fine for small teams/demos; not ideal for many simultaneous writers.
 - **Security defaults** — change `SECRET_KEY` before any shared/public deployment; app is not hardened as a multi-tenant SaaS (rate limits, 2FA, virus scanning, etc. are out of scope).
 - **File-type coverage** — no `.doc`, email archives, or ZIP bulk import in the default allowlist.
-- **Folder search nuance** — dashboard search may not always stay scoped to the current folder the way users expect.
+- **Office COM (Windows)** — exact DOCX/PPTX PDF preview and desktop edit need Microsoft Office. First render can take several seconds; hung Office can still delay a request until timeout.
+- **Videos** — not OCR’d; large files need disk space and a browser that can play the codec.
 - **Not production-packaged** — no Docker Compose, HTTPS reverse-proxy config, or automated backup story included.
 
 ### Practical recommendations
@@ -377,7 +392,7 @@ README.md
 1. Always set a strong `SECRET_KEY` before exposing the app (ngrok or server).  
 2. Do not commit `.env`, `docmanager.db`, or `uploads/`.  
 3. For classrooms/demos, prefer smaller PDFs/images while OCR models warm up.  
-4. For larger libraries later: add SQLite FTS5 (or PostgreSQL), real type/sort filters, and a dedicated OCR queue.
+4. For larger libraries later: add SQLite FTS5 (or PostgreSQL) and a dedicated OCR queue. On Windows, keep Microsoft Office installed if you want exact Word/PowerPoint PDF previews.
 
 ---
 
