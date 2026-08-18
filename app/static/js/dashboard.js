@@ -983,27 +983,42 @@
     if (!historyListEl) return;
     const current = data.current || {};
     const versions = data.versions || [];
+    const docId = data.document_id || (currentPreview && currentPreview.id);
     let html = "";
     const currentActive = !viewingVersionId;
+    const currentHref = "/documents/" + encodeURIComponent(docId) + "/download";
     html +=
-      '<button type="button" class="preview-history-item' +
+      '<article class="preview-history-item' +
       (currentActive ? " is-active" : "") +
       '" data-history-current="1">' +
+      '<div class="preview-history-meta">' +
       "<strong>" +
       escapeHtml(current.filename || "Current file") +
       "</strong><small>" +
       escapeHtml(current.label || "Current") +
       " · " +
       escapeHtml(current.size_label || "") +
-      "</small></button>";
+      "</small></div>" +
+      '<a class="btn btn-ghost btn-small preview-history-download" href="' +
+      currentHref +
+      '" download="' +
+      escapeHtml(current.filename || "document") +
+      '">Download</a>' +
+      "</article>";
     versions.forEach(function (v) {
       const active = String(viewingVersionId) === String(v.id);
+      const href =
+        "/api/documents/" +
+        encodeURIComponent(docId) +
+        "/versions/" +
+        encodeURIComponent(v.id) +
+        "/download";
       html +=
-        '<button type="button" class="preview-history-item' +
+        '<article class="preview-history-item' +
         (active ? " is-active" : "") +
         '" data-version-id="' +
         encodeURIComponent(v.id) +
-        '"><strong>' +
+        '"><div class="preview-history-meta"><strong>' +
         escapeHtml(v.filename || v.label || "Version") +
         "</strong><small>" +
         escapeHtml(v.label || "") +
@@ -1011,7 +1026,12 @@
         escapeHtml(v.created_label || "") +
         " · " +
         escapeHtml(v.size_label || "") +
-        "</small></button>";
+        "</small></div>" +
+        '<a class="btn btn-ghost btn-small preview-history-download" href="' +
+        href +
+        '" download="' +
+        escapeHtml(v.filename || "version") +
+        '">Download</a></article>';
     });
     if (!versions.length) {
       html += '<p class="muted">No previous versions yet. Edit to create Editedv1.</p>';
@@ -1037,6 +1057,7 @@
 
   if (historyListEl) {
     historyListEl.addEventListener("click", function (event) {
+      if (event.target.closest(".preview-history-download")) return;
       const item = event.target.closest(".preview-history-item");
       if (!item || !currentPreview.id) return;
       const vid = item.getAttribute("data-version-id");

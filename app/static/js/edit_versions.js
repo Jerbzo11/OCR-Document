@@ -28,6 +28,58 @@
   let dirty = false;
   let officeMode = null;
   let officeStatusTimer = null;
+  let clientOfficeApp = null;
+  let watchedFileHandle = null;
+  let watchPollTimer = null;
+  let watchDebounceTimer = null;
+  let lastSyncedStamp = "";
+  let syncingUpload = false;
+  let visibilityHandler = null;
+  let didSyncNewVersion = false;
+
+  function isMobileDevice() {
+    const ua = navigator.userAgent || "";
+    if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)) {
+      return true;
+    }
+    return navigator.maxTouchPoints > 1 && window.matchMedia("(max-width: 768px)").matches;
+  }
+
+  function isClientOfficeMode() {
+    return !!(officeMode && String(officeMode).endsWith("_client"));
+  }
+
+  function officeAppFromKind(kind) {
+    if (kind === "xlsx") return "excel";
+    if (kind === "pptx") return "ppt";
+    return "word";
+  }
+
+  function officeMeta(app) {
+    if (app === "excel") {
+      return {
+        scheme: "ms-excel",
+        name: "Microsoft Excel",
+        short: "Excel",
+        accept: ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      };
+    }
+    if (app === "ppt") {
+      return {
+        scheme: "ms-powerpoint",
+        name: "Microsoft PowerPoint",
+        short: "PowerPoint",
+        accept:
+          ".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      };
+    }
+    return {
+      scheme: "ms-word",
+      name: "Microsoft Word",
+      short: "Word",
+      accept: ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    };
+  }
 
   function escapeHtml(value) {
     return String(value || "")
@@ -51,7 +103,10 @@
   function setDirty(value) {
     dirty = !!value;
     if (editSave) {
-      if (officeMode) {
+      if (isClientOfficeMode()) {
+        editSave.disabled = false;
+        editSave.textContent = didSyncNewVersion ? "Done" : "Save version";
+      } else if (officeMode) {
         editSave.disabled = false;
         editSave.textContent = dirty ? "Save to DocManager *" : "Save to DocManager";
       } else {
@@ -68,9 +123,30 @@
     }
   }
 
+  function stopFileWatch() {
+    if (watchPollTimer) {
+      clearInterval(watchPollTimer);
+      watchPollTimer = null;
+    }
+    if (watchDebounceTimer) {
+      clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = null;
+    }
+    watchedFileHandle = null;
+    lastSyncedStamp = "";
+    syncingUpload = false;
+    didSyncNewVersion = false;
+    if (visibilityHandler) {
+      document.removeEventListener("visibilitychange", visibilityHandler);
+      visibilityHandler = null;
+    }
+  }
+
   function destroyEditor() {
     stopOfficeStatusPoll();
+    stopFileWatch();
     officeMode = null;
+    clientOfficeApp = null;
     if (activeEditor && typeof activeEditor.destroy === "function") {
       try {
         activeEditor.destroy();
@@ -157,41 +233,44 @@
     return data;
   }
 
-  function renderOfficeWorkspace(documentId, filename, app) {
-    const isExcel = app === "excel";
-    const isPpt = app === "ppt";
-    const appName = isPpt
-      ? "Microsoft PowerPoint"
-      : isExcel
-        ? "Microsoft Excel"
-        : "Microsoft Word";
-    const layoutNote = isPpt
-      ? "Exact slides — layouts, images, and animations as in PowerPoint. "
-      : isExcel
-        ? "Exact spreadsheet — formulas, sheets, and formatting. "
-        : "Exact layout (shapes, colors, highlights) — same as View. ";
-    const shortName = isPpt ? "PowerPoint" : isExcel ? "Excel" : "Word";
+  function renderClientOfficeWorkspace(documentId, filename, app) {
+    const meta = officeMeta(app);
+    const mobile = isMobileDevice();
     editWorkspace.innerHTML =
       '<div class="word-edit-shell">' +
       '<div class="word-edit-banner">' +
-      "<strong>Editing in " +
-      appName +
+      "<strong>" +
+      (mobile ? "Editing on this phone" : "Editing on this computer") +
       "</strong>" +
       "<p>" +
-      layoutNote +
-      "Edit in the " +
-      shortName +
-      " window, save there (Ctrl+S), then click <em>Save to DocManager</em>.</p>" +
-      '<p class="word-edit-status" id="office-edit-status">Opening ' +
-      appName +
-      "…</p>" +
+      (mobile
+        ? "Open the file in " +
+          meta.short +
+          ". Edit and save. Then tap <em>Save version</em> and choose that saved file so DocManager gets a new Editedv version."
+        : "The file downloads so you can open it in " +
+          meta.short +
+          " on this computer. Edit, save in " +
+          meta.short +
+          ", then click <em>Save version</em> and choose the file from Downloads. That creates Editedv1, Editedv2, …") +
+      "</p>" +
+      '<p class="word-edit-status" id="office-edit-status">Preparing file…</p>' +
       '<div class="word-edit-actions">' +
-      '<button type="button" class="btn btn-secondary btn-small" id="office-reopen-btn">Re-open in ' +
-      shortName +
+      '<button type="button" class="btn btn-secondary btn-small" id="office-reopen-btn">' +
+      (mobile ? "Open again in app" : "Open again in " + meta.short) +
       "</button>" +
-      "</div></div>" +
+      "</div>" +
+      '<label class="office-upload-label" for="office-upload-input">' +
+      "<strong>Choose the file you saved in " +
+      meta.short +
+      "</strong>" +
+      '<input type="file" id="office-upload-input" accept="' +
+      escapeHtml(meta.accept) +
+      '" />' +
+      '<span class="muted" id="office-upload-name">Required to create a new version</span>' +
+      "</label>" +
+      "</div>" +
       '<iframe class="word-edit-preview preview-frame" title="' +
-      shortName +
+      meta.short +
       ' preview" ' +
       'src="/documents/' +
       encodeURIComponent(documentId) +
@@ -203,9 +282,427 @@
     const reopen = document.getElementById("office-reopen-btn");
     if (reopen) {
       reopen.addEventListener("click", function () {
-        startOfficeSession(documentId, filename, app, true);
+        openLocalOfficeApp(documentId, app, false);
       });
     }
+    const uploadInput = document.getElementById("office-upload-input");
+    if (uploadInput) {
+      uploadInput.addEventListener("change", function () {
+        const nameEl = document.getElementById("office-upload-name");
+        const file = uploadInput.files && uploadInput.files[0];
+        if (nameEl) {
+          nameEl.textContent = file ? file.name : "Auto-upload when a file is selected";
+        }
+        if (file) {
+          setDirty(true);
+          uploadEditedFile(file, false);
+        }
+      });
+    }
+  }
+
+  async function fetchLocalEditUrl(documentId) {
+    const res = await fetch("/api/documents/" + documentId + "/local-edit-url", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    const data = await res.json().catch(function () {
+      return {};
+    });
+    if (!res.ok) {
+      throw new Error(
+        (typeof data.detail === "string" && data.detail) ||
+          "Could not prepare file for local editing."
+      );
+    }
+    return data;
+  }
+
+  function officeMime(app) {
+    if (app === "excel") {
+      return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    }
+    if (app === "ppt") {
+      return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    }
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  }
+
+  function downloadBlobFile(blob, filename) {
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = filename || "document";
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(function () {
+      URL.revokeObjectURL(blobUrl);
+    }, 120000);
+    return blobUrl;
+  }
+
+  async function tryShareOfficeFile(blob, filename, mime) {
+    if (!navigator.share || !navigator.canShare) return false;
+    try {
+      const file = new File([blob], filename, { type: mime });
+      if (!navigator.canShare({ files: [file] })) return false;
+      await navigator.share({ files: [file], title: filename });
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function fileStamp(file) {
+    return String(file.lastModified || 0) + ":" + String(file.size || 0);
+  }
+
+  function officeStatus(text) {
+    const statusEl = document.getElementById("office-edit-status");
+    if (statusEl) statusEl.textContent = text;
+  }
+
+  function refreshOfficePreview(documentId, history) {
+    const iframe = document.querySelector("#edit-workspace .word-edit-preview");
+    if (iframe && documentId) {
+      iframe.src =
+        "/documents/" + encodeURIComponent(documentId) + "/preview-pdf?t=" + Date.now();
+    }
+    if (history) {
+      renderHistory(history);
+      if (editNextName) editNextName.textContent = history.next_filename || "—";
+    } else if (documentId) {
+      loadHistory(documentId)
+        .then(function (data) {
+          renderHistory(data);
+          if (editNextName) editNextName.textContent = data.next_filename || "—";
+        })
+        .catch(function () {});
+    }
+  }
+
+  function officeExt(app) {
+    if (app === "excel") return ".xlsx";
+    if (app === "ppt") return ".pptx";
+    return ".docx";
+  }
+
+  function namedOfficeFile(file, app) {
+    const ext = officeExt(app);
+    let name = (file && file.name) || "document" + ext;
+    if (!name.toLowerCase().endsWith(ext)) {
+      name = name.replace(/\.[^.]+$/, "") + ext;
+    }
+    return name;
+  }
+
+  async function pickEditedFileFromDevice() {
+    const app = clientOfficeApp || officeAppFromKind(editKind);
+    const meta = officeMeta(app);
+    const mime = officeMime(app);
+    const ext = officeExt(app).slice(1);
+    if (typeof window.showOpenFilePicker === "function") {
+      try {
+        const handles = await window.showOpenFilePicker({
+          multiple: false,
+          types: [
+            {
+              description: meta.short + " file",
+              accept: { [mime]: ["." + ext] },
+            },
+          ],
+        });
+        if (handles && handles[0]) {
+          watchedFileHandle = handles[0];
+          return await handles[0].getFile();
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") return null;
+      }
+    }
+    return new Promise(function (resolve) {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = meta.accept;
+      let settled = false;
+      function finish(value) {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      }
+      input.addEventListener("change", function () {
+        finish((input.files && input.files[0]) || null);
+      });
+      input.addEventListener("cancel", function () {
+        finish(null);
+      });
+      input.click();
+    });
+  }
+
+  async function uploadEditedFile(file, closeAfter) {
+    if (!editDocId || !file) return false;
+    if (syncingUpload) return false;
+    const app = clientOfficeApp || officeAppFromKind(editKind);
+    const buffer = await file.arrayBuffer();
+    if (!isZipOfficeBuffer(buffer)) {
+      showError(
+        "That file is not a valid " +
+          officeMeta(app).short +
+          " document. Close the app, save again, then choose the file from Downloads."
+      );
+      officeStatus("Invalid file. Choose the document you saved.");
+      return false;
+    }
+    const mime = officeMime(app);
+    const filename = namedOfficeFile(file, app);
+    const named = new File([buffer], filename, { type: mime });
+    syncingUpload = true;
+    officeStatus("Saving new version to DocManager…");
+    if (editSave) {
+      editSave.disabled = true;
+      editSave.textContent = "Saving…";
+    }
+    showError("");
+    try {
+      const body = new FormData();
+      body.append("file", named, named.name);
+      const res = await fetch("/api/documents/" + editDocId + "/edit", {
+        method: "POST",
+        body: body,
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      const data = await res.json().catch(function () {
+        return {};
+      });
+      if (!res.ok) {
+        showError(
+          (typeof data.detail === "string" && data.detail) ||
+            "Could not save edited file."
+        );
+        officeStatus("Could not save version. Choose the saved file again.");
+        return false;
+      }
+      lastSyncedStamp = fileStamp(file);
+      if (data.unchanged) {
+        showError(
+          "No changes were found in that file. Choose the copy you edited and saved in " +
+            officeMeta(app).short +
+            " (usually in Downloads)."
+        );
+        officeStatus("Still the old file. Pick the saved document.");
+        setDirty(true);
+        return false;
+      }
+      didSyncNewVersion = true;
+      if (window.DocPreview && window.DocPreview.onAutosaved) {
+        window.DocPreview.onAutosaved(data);
+      }
+      refreshOfficePreview(editDocId, data.history);
+      officeStatus(
+        "Saved " +
+          ((data.document && data.document.name) || named.name) +
+          " as a new version."
+      );
+      setDirty(false);
+      if (closeAfter) {
+        officeMode = null;
+        closeEditPanel();
+        window.location.reload();
+      }
+      return true;
+    } catch (err) {
+      showError((err && err.message) || "Could not save edited file.");
+      officeStatus("Could not save version. Try again.");
+      return false;
+    } finally {
+      syncingUpload = false;
+      if (editSave && editDocId && !closeAfter) {
+        editSave.disabled = false;
+        editSave.textContent = didSyncNewVersion ? "Done" : "Save version";
+      }
+    }
+  }
+
+  function startWatchingHandle(handle) {
+    watchedFileHandle = handle;
+    stopOfficeStatusPoll();
+    if (watchPollTimer) {
+      clearInterval(watchPollTimer);
+    }
+    watchPollTimer = setInterval(function () {
+      pollWatchedFile();
+    }, 2500);
+    officeStatus("Watching for saves. Edit in the Office app, then Ctrl+S — changes appear here.");
+  }
+
+  async function pollWatchedFile() {
+    if (!watchedFileHandle || syncingUpload || !editDocId) return;
+    try {
+      const file = await watchedFileHandle.getFile();
+      const stamp = fileStamp(file);
+      if (!stamp || stamp === lastSyncedStamp) return;
+      if (watchDebounceTimer) clearTimeout(watchDebounceTimer);
+      watchDebounceTimer = setTimeout(function () {
+        watchedFileHandle
+          .getFile()
+          .then(function (latest) {
+            if (fileStamp(latest) === lastSyncedStamp) return;
+            return uploadEditedFile(latest, false);
+          })
+          .catch(function () {});
+      }, 1600);
+    } catch (_err) {}
+  }
+
+  function bindReturnToTabSync() {
+    if (visibilityHandler) {
+      document.removeEventListener("visibilitychange", visibilityHandler);
+    }
+    visibilityHandler = function () {
+      if (document.hidden || !isClientOfficeMode()) return;
+      if (watchedFileHandle) {
+        pollWatchedFile();
+        return;
+      }
+      officeStatus(
+        isMobileDevice()
+          ? "Welcome back. If you saved in Word/Excel/PPT, choose that file below to sync."
+          : "Welcome back. If auto-sync missed a save, choose the file below."
+      );
+    };
+    document.addEventListener("visibilitychange", visibilityHandler);
+  }
+
+  async function saveWorkingCopyWithPicker(typedBlob, safeName, mime, app) {
+    if (typeof window.showSaveFilePicker !== "function") return null;
+    const meta = officeMeta(app);
+    const ext = (safeName.split(".").pop() || "docx").toLowerCase();
+    const handle = await window.showSaveFilePicker({
+      suggestedName: safeName,
+      types: [
+        {
+          description: meta.short + " document",
+          accept: { [mime]: ["." + ext] },
+        },
+      ],
+    });
+    const writable = await handle.createWritable();
+    await writable.write(typedBlob);
+    await writable.close();
+    const written = await handle.getFile();
+    lastSyncedStamp = fileStamp(written);
+    return handle;
+  }
+
+  async function openOfficeBlobOnDevice(blob, filename, app, statusEl, preferPicker) {
+    const meta = officeMeta(app);
+    const mime = officeMime(app);
+    const buffer = await blob.arrayBuffer();
+    if (!isZipOfficeBuffer(buffer)) {
+      throw new Error("File is not a valid Office document.");
+    }
+    const typedBlob = new Blob([buffer], { type: mime });
+    const safeName = filename || "document";
+
+    if (isMobileDevice() && (await tryShareOfficeFile(typedBlob, safeName, mime))) {
+      if (statusEl) {
+        statusEl.textContent =
+          "Pick " +
+          meta.short +
+          " in the list. Edit and save, then tap Save version and choose that file.";
+      }
+      return null;
+    }
+
+    downloadBlobFile(typedBlob, safeName);
+    if (statusEl) {
+      statusEl.textContent =
+        'Downloaded "' +
+        safeName +
+        '". Open it in ' +
+        meta.short +
+        ", save your edits, then click Save version and choose that file from Downloads.";
+    }
+    return null;
+  }
+
+  function isZipOfficeBuffer(buffer) {
+    if (!buffer || buffer.byteLength < 4) return false;
+    const bytes = new Uint8Array(buffer, 0, 4);
+    return bytes[0] === 0x50 && bytes[1] === 0x4b;
+  }
+
+  async function fetchLocalEditBlob(documentId) {
+    const metaRes = await fetch("/api/documents/" + documentId + "/versions", {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    const meta = await metaRes.json().catch(function () {
+      return {};
+    });
+    if (!metaRes.ok) {
+      throw new Error(
+        (typeof meta.detail === "string" && meta.detail) ||
+          "Could not load document details."
+      );
+    }
+    const kind = meta.kind || "";
+    const filename =
+      (meta.current && meta.current.filename) ||
+      (kind === "xlsx"
+        ? "document.xlsx"
+        : kind === "pptx"
+          ? "document.pptx"
+          : "document.docx");
+
+    const fileRes = await fetch("/documents/" + documentId + "/download", {
+      credentials: "same-origin",
+    });
+    if (!fileRes.ok) {
+      throw new Error("Could not download file to this device.");
+    }
+
+    const contentType = (fileRes.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("text/html") || contentType.includes("application/json")) {
+      throw new Error("Download failed. Refresh the page and sign in again.");
+    }
+
+    const buffer = await fileRes.arrayBuffer();
+    if (!buffer.byteLength) {
+      throw new Error("Downloaded file is empty.");
+    }
+    if (!isZipOfficeBuffer(buffer)) {
+      throw new Error(
+        "Downloaded file is not a valid Office document. Use Download in history or try again."
+      );
+    }
+
+    const mime =
+      contentType && contentType.indexOf("text/") === -1
+        ? contentType.split(";")[0].trim()
+        : officeMime(officeAppFromKind(kind || "docx"));
+    const blob = new Blob([buffer], { type: mime });
+    return { data: { filename: filename, kind: kind }, blob: blob };
+  }
+
+  async function openLocalOfficeApp(documentId, app, preferPicker) {
+    const statusEl = document.getElementById("office-edit-status");
+    if (statusEl) statusEl.textContent = "Preparing file…";
+    const payload = await fetchLocalEditBlob(documentId);
+    await openOfficeBlobOnDevice(
+      payload.blob,
+      payload.data.filename,
+      app,
+      statusEl,
+      !!preferPicker
+    );
+    bindReturnToTabSync();
+    return payload.data;
   }
 
   function officeRoutes(app) {
@@ -314,18 +811,24 @@
     }
   }
 
-  async function openOfficeDesktopEditor(documentId, filename, app) {
-    officeMode = app;
+  async function openClientOfficeEditor(documentId, filename, app) {
+    officeMode = app + "_client";
+    clientOfficeApp = app;
     activeEditor = {
-      mode: app + "_desktop",
+      mode: app + "_client",
       destroy: function () {},
     };
     if (editToolbar) {
       editToolbar.hidden = true;
       editToolbar.innerHTML = "";
     }
-    renderOfficeWorkspace(documentId, filename, app);
-    await startOfficeSession(documentId, filename, app, false);
+    renderClientOfficeWorkspace(documentId, filename, app);
+    await openLocalOfficeApp(documentId, app, false);
+    if (editSave) {
+      editSave.disabled = false;
+      editSave.textContent = "Save version";
+    }
+    setDirty(false);
   }
 
   async function openBrowserEditor(documentId, kind) {
@@ -371,11 +874,11 @@
     }
     if (editSubtitle) {
       editSubtitle.textContent =
-        kind === "docx"
-          ? "Exact Word layout — edit in Microsoft Word, then Save to DocManager → Editedv1, Editedv2, …"
-          : kind === "xlsx"
-            ? "Edit in Microsoft Excel, then Save to DocManager → Editedv1, Editedv2, …"
-            : "Sariling editor (walang Google Drive). Save → Name(Editedv1), Editedv2, …";
+        kind === "docx" || kind === "xlsx" || kind === "pptx"
+          ? isMobileDevice()
+            ? "Open in Word/Excel/PPT, save, then tap Save version and choose that file."
+            : "Open the downloaded file in Word/Excel/PPT, save, then click Save version and choose that file from Downloads."
+          : "Sariling editor (walang Google Drive). Save → Name(Editedv1), Editedv2, …";
     }
     editWorkspace.innerHTML = '<p class="muted">Loading editor…</p>';
 
@@ -394,19 +897,19 @@
       renderHistory(history);
 
       if (resolvedKind === "docx") {
-        await openOfficeDesktopEditor(
+        await openClientOfficeEditor(
           documentId,
           (history.current && history.current.filename) || "",
           "word"
         );
       } else if (resolvedKind === "xlsx") {
-        await openOfficeDesktopEditor(
+        await openClientOfficeEditor(
           documentId,
           (history.current && history.current.filename) || "",
           "excel"
         );
       } else if (resolvedKind === "pptx") {
-        await openOfficeDesktopEditor(
+        await openClientOfficeEditor(
           documentId,
           (history.current && history.current.filename) || "",
           "ppt"
@@ -423,7 +926,7 @@
         const desktopKind = kind || editKind;
         try {
           showError(
-            ((err && err.message) || "Desktop app unavailable") +
+            ((err && err.message) || "Local app unavailable") +
               " — using simple browser editor instead."
           );
           await openBrowserEditor(documentId, desktopKind);
@@ -447,9 +950,11 @@
 
   function closeEditPanel() {
     const wasOffice = officeMode;
+    const wasServerOffice = wasOffice && !String(wasOffice).endsWith("_client");
     const docId = editDocId;
     destroyEditor();
-    if (wasOffice && docId) {
+    clientOfficeApp = null;
+    if (wasServerOffice && docId) {
       const cancelPath =
         wasOffice === "excel"
           ? "/api/documents/" + docId + "/edit-excel/cancel"
@@ -472,6 +977,44 @@
     editKind = "";
     showError("");
     setDirty(false);
+  }
+
+  async function saveClientOfficeEdit() {
+    if (!editDocId || !isClientOfficeMode()) return;
+    if (didSyncNewVersion) {
+      officeMode = null;
+      closeEditPanel();
+      window.location.reload();
+      return;
+    }
+
+    let file = null;
+    const uploadInput = document.getElementById("office-upload-input");
+    if (uploadInput && uploadInput.files && uploadInput.files[0]) {
+      file = uploadInput.files[0];
+    }
+    if (!file && watchedFileHandle) {
+      try {
+        file = await watchedFileHandle.getFile();
+      } catch (_err) {}
+    }
+    if (!file) {
+      officeStatus("Choose the file you saved in Word/Excel/PPT…");
+      file = await pickEditedFileFromDevice();
+    }
+    if (!file) {
+      showError(
+        "Hindi pa na-save ang bagong version. Piliin ang file na na-edit at na-save mo (Downloads), tapos Save version ulit."
+      );
+      officeStatus("Waiting for the saved file.");
+      return;
+    }
+    const nameEl = document.getElementById("office-upload-name");
+    if (nameEl) nameEl.textContent = file.name;
+    const ok = await uploadEditedFile(file, true);
+    if (!ok) {
+      officeStatus("Choose the edited file from Downloads, then click Save version.");
+    }
   }
 
   async function saveOfficeEdit() {
@@ -522,6 +1065,10 @@
 
   async function saveEdit() {
     if (!editDocId) return;
+    if (isClientOfficeMode()) {
+      await saveClientOfficeEdit();
+      return;
+    }
     if (officeMode) {
       await saveOfficeEdit();
       return;
@@ -588,58 +1135,24 @@
     }
   }
 
-  async function launchDesktopDirect(documentId, kind) {
-    const app =
-      kind === "xlsx"
-        ? "excel"
-        : kind === "pptx"
-          ? "ppt"
-          : kind === "pdf"
-            ? "pdf"
-            : "word";
-    const meta = officeRoutes(app);
+  async function launchClientOfficeEdit(documentId, kind) {
+    const app = officeAppFromKind(kind);
+    const meta = officeMeta(app);
     if (window.DocPreview && window.DocPreview.setAutosaveStatus) {
-      window.DocPreview.setAutosaveStatus("Opening " + meta.name + "… auto-save is on");
-    }
-    try {
-      await startOfficeSession(documentId, "", app, false);
-      if (window.DocPreview && window.DocPreview.setAutosaveStatus) {
-        window.DocPreview.setAutosaveStatus(
-          meta.name + " is open. Changes auto-save to DocManager."
-        );
-      }
-      stopOfficeStatusPoll();
-      officeStatusTimer = setInterval(function () {
-        autosaveDesktop(documentId, app);
-      }, 5000);
-    } catch (err) {
-      if (window.DocPreview && window.DocPreview.setAutosaveStatus) {
-        window.DocPreview.setAutosaveStatus("");
-      }
-      window.alert(
-        ((err && err.message) || "Could not open " + meta.name) +
-          "\nFalling back to in-app editor."
+      window.DocPreview.setAutosaveStatus(
+        isMobileDevice()
+          ? "Opening on this phone…"
+          : "Opening " + meta.short + " on this computer…"
       );
-      openEditPanel(documentId, kind);
     }
-  }
-
-  async function autosaveDesktop(documentId, app) {
-    const meta = officeRoutes(app);
-    try {
-      const res = await fetch("/api/documents/" + documentId + meta.autosave, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { Accept: "application/json" },
-      });
-      const data = await res.json().catch(function () {
-        return {};
-      });
-      if (!res.ok || data.unchanged) return;
-      if (window.DocPreview && window.DocPreview.onAutosaved) {
-        window.DocPreview.onAutosaved(data);
-      }
-    } catch (_e) {}
+    await openEditPanel(documentId, kind);
+    if (window.DocPreview && window.DocPreview.setAutosaveStatus) {
+      window.DocPreview.setAutosaveStatus(
+        isMobileDevice()
+          ? "Save in your app, then tap Save version and choose that file."
+          : "Save in " + meta.short + ", then click Save version and choose the file from Downloads."
+      );
+    }
   }
 
   window.DocEdit = {
@@ -662,15 +1175,22 @@
         return;
       }
       editBtn.hidden = false;
+      const mobile = isMobileDevice();
       editBtn.textContent =
         kind === "image"
           ? "Edit image"
           : kind === "docx"
-            ? "Edit in Word"
+            ? mobile
+              ? "Open in Word"
+              : "Edit in Word"
             : kind === "xlsx"
-              ? "Edit in Excel"
+              ? mobile
+                ? "Open in Excel"
+                : "Edit in Excel"
               : kind === "pptx"
-                ? "Edit in PowerPoint"
+                ? mobile
+                  ? "Open in PowerPoint"
+                  : "Edit in PowerPoint"
                 : "Edit file";
       editBtn.setAttribute("data-edit-kind", kind);
     },
@@ -681,7 +1201,7 @@
     if (!preview.id) return;
     const kind = preview.kind || editBtn.getAttribute("data-edit-kind") || "";
     if (kind === "docx" || kind === "xlsx" || kind === "pptx") {
-      launchDesktopDirect(preview.id, kind);
+      launchClientOfficeEdit(preview.id, kind);
       return;
     }
     openEditPanel(

@@ -6,8 +6,9 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 
 from app.config import multipart_part_limit, settings
-from app.dependencies import CurrentUser, DbSession
+from app.dependencies import CurrentUser, DbSession, create_local_edit_token, decode_local_edit_token
 from app.models.document import DocumentStatus
+from app.models.user import User
 from app.services import document_service, document_scan, editor_service, folder_service, ocr_service, preview_service, recent_service, share_service
 from app.services.docx_render import try_render_docx_to_pdf
 from app.services.xlsx_render import invalidate_xlsx_preview_cache, try_render_xlsx_to_pdf
@@ -557,6 +558,19 @@ async def scan_page_image(
             tmp_path.unlink(missing_ok=True)
 
 
+def _download_media_type(document) -> str:
+    mime = (document.mime_type or "").strip()
+    if mime and mime not in ("application/octet-stream", "binary/octet-stream"):
+        return mime
+    ext = Path(document.original_filename or "").suffix.lower()
+    return {
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".pdf": "application/pdf",
+    }.get(ext, mime or "application/octet-stream")
+
+
 @router.get("/documents/{document_id}/download")
 async def download_document(
     document_id: int,
@@ -572,7 +586,7 @@ async def download_document(
     return FileResponse(
         path,
         filename=document.original_filename,
-        media_type=document.mime_type,
+        media_type=_download_media_type(document),
     )
 
 
@@ -610,6 +624,62 @@ async def document_editor_payload(
         return editor_service.get_editor_payload(document)
     except EditorServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/documents/{document_id}/local-edit-url")
+async def local_edit_url(
+    document_id: int,
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+):
+    """Signed download URL so Office/apps on the user's device can fetch the file (no session cookie)."""
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    kind = preview_service.preview_kind(document)
+    if kind not in {"docx", "xlsx", "pptx"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Local app edit is only for Word, Excel, or PowerPoint files.",
+        )
+    token = create_local_edit_token(user.id, document.id)
+    base = str(request.base_url).rstrip("/")
+    url = (
+        f"{base}/documents/{document.id}/local-edit"
+        f"?token={quote(token, safe='')}"
+    )
+    return {
+        "url": url,
+        "filename": document.original_filename,
+        "kind": kind,
+    }
+
+
+@router.get("/documents/{document_id}/local-edit")
+async def local_edit_download(
+    document_id: int,
+    token: str,
+    db: DbSession,
+):
+    decoded = decode_local_edit_token(token)
+    if decoded is None or decoded[1] != document_id:
+        raise HTTPException(status_code=403, detail="Invalid or expired edit link.")
+    user_id, _ = decoded
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=403, detail="Invalid edit link.")
+    document = document_service.get_user_document(db, user, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    path = document_service.document_path(document)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="File not found.")
+    return FileResponse(
+        path,
+        filename=document.original_filename,
+        media_type=_download_media_type(document),
+    )
 
 
 @router.post("/api/documents/{document_id}/edit-word/start")
@@ -1125,6 +1195,8 @@ async def edit_document(
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
 
+    before_stored = document.stored_filename
+    before_version = document.edit_version
     content_type = (request.headers.get("content-type") or "").lower()
     try:
         if "application/json" in content_type:
@@ -1160,15 +1232,20 @@ async def edit_document(
     except EditorServiceError as exc:
         return JSONResponse(status_code=400, content={"detail": str(exc)})
 
-    try:
-        if preview_service.preview_kind(updated) == "xlsx":
-            invalidate_xlsx_preview_cache(document_service.document_path(updated))
-    except Exception:
-        pass
-
-    background_tasks.add_task(process_document, updated.id)
+    unchanged = (
+        updated.stored_filename == before_stored
+        and updated.edit_version == before_version
+    )
+    if not unchanged:
+        try:
+            if preview_service.preview_kind(updated) == "xlsx":
+                invalidate_xlsx_preview_cache(document_service.document_path(updated))
+        except Exception:
+            pass
+        background_tasks.add_task(process_document, updated.id)
     return {
         "ok": True,
+        "unchanged": unchanged,
         "document": {
             "id": updated.id,
             "name": updated.original_filename,
@@ -1198,7 +1275,7 @@ async def download_document_version(
     return FileResponse(
         path,
         filename=version.original_filename,
-        media_type=version.mime_type,
+        media_type=_download_media_type(version),
     )
 
 

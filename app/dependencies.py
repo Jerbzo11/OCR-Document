@@ -30,6 +30,31 @@ def decode_session_token(token: str) -> int | None:
     return int(user_id) if user_id is not None else None
 
 
+LOCAL_EDIT_MAX_AGE = 60 * 60 * 2  # 2 hours
+
+
+def get_local_edit_serializer() -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(settings.secret_key, salt="local-edit")
+
+
+def create_local_edit_token(user_id: int, document_id: int) -> str:
+    return get_local_edit_serializer().dumps(
+        {"user_id": user_id, "document_id": document_id}
+    )
+
+
+def decode_local_edit_token(token: str) -> tuple[int, int] | None:
+    try:
+        data = get_local_edit_serializer().loads(token, max_age=LOCAL_EDIT_MAX_AGE)
+    except (BadSignature, SignatureExpired):
+        return None
+    user_id = data.get("user_id")
+    document_id = data.get("document_id")
+    if user_id is None or document_id is None:
+        return None
+    return int(user_id), int(document_id)
+
+
 def get_optional_user(request: Request, db: DbSession) -> User | None:
     token = request.cookies.get(settings.session_cookie_name)
     if not token:
