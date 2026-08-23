@@ -268,6 +268,10 @@ async def search_suggest(
                 db, user, q, type_filter=type_key
             )
         }
+    if scope_key == "trash":
+        return {
+            "suggestions": document_service.search_trash_suggestions(db, user, q)
+        }
     favorites_only = scope_key == "favorites"
     return {
         "suggestions": document_service.search_suggestions(

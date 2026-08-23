@@ -268,25 +268,25 @@ async def trash_page(
     user: CurrentUser,
     q: str | None = None,
 ):
-    query = (q or "").strip().lower()
-    trash_folders = folder_service.list_trash_folders(db, user)
-    trash_documents = document_service.list_trash_documents(db, user)
+    query = (q or "").strip()
+    all_trash_folders = folder_service.list_trash_folders(db, user)
+    all_trash_documents = document_service.list_trash_documents(db, user)
 
     if query:
+        q_lower = query.lower()
         trash_folders = [
             f
-            for f in trash_folders
-            if query in folder_service.folder_display_name(f.name).lower()
+            for f in all_trash_folders
+            if q_lower in folder_service.folder_display_name(f.name).lower()
         ]
-        trash_documents = [
-            d
-            for d in trash_documents
-            if query in (d.original_filename or "").lower()
-        ]
+        trash_documents = document_service.search_trash_documents(db, user, query)
+    else:
+        trash_folders = all_trash_folders
+        trash_documents = all_trash_documents
 
     all_documents = document_service.list_documents(db, user)
     stats = build_dashboard_stats(all_documents)
-    trash_stats = build_trash_stats(trash_folders, trash_documents)
+    trash_stats = build_trash_stats(all_trash_folders, all_trash_documents)
     rows = build_folder_rows(trash_folders, user.username) + build_document_rows(
         trash_documents, user.username
     )

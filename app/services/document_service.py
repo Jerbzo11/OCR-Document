@@ -422,6 +422,135 @@ def list_trash_documents(db: Session, user: User) -> list[Document]:
     return rows
 
 
+def search_trash_documents(db: Session, user: User, query: str) -> list[Document]:
+    """Trash documents matching filename or extracted/OCR content."""
+    q = query.strip()
+    if not q:
+        return list_trash_documents(db, user)
+
+    term = f"%{q}%"
+    from app.models.folder import Folder
+
+    return (
+        db.query(Document)
+        .outerjoin(Folder, Folder.id == Document.folder_id)
+        .filter(
+            Document.user_id == user.id,
+            Document.deleted_at.is_not(None),
+            or_(Document.folder_id.is_(None), Folder.deleted_at.is_(None)),
+            or_(
+                Document.original_filename.ilike(term),
+                and_(
+                    Document.status == DocumentStatus.READY.value,
+                    Document.id.in_(
+                        db.query(DocumentPage.document_id)
+                        .filter(DocumentPage.content.ilike(term))
+                        .distinct()
+                    ),
+                ),
+            ),
+        )
+        .order_by(Document.deleted_at.desc())
+        .all()
+    )
+
+
+def search_trash_suggestions(
+    db: Session,
+    user: User,
+    query: str,
+    limit: int = 10,
+) -> list[dict]:
+    """
+    Autocomplete for Trash: filenames, keywords, and OCR/extracted content.
+    Returns [] when Trash is empty or nothing matches.
+    """
+    from app.services.folder_service import folder_display_name, list_trash_folders
+    from app.services.preview_service import preview_kind
+
+    q = query.strip()
+    if len(q) < 1:
+        return []
+
+    trash_folders = list_trash_folders(db, user)
+    trash_documents = list_trash_documents(db, user)
+    if not trash_folders and not trash_documents:
+        return []
+
+    q_lower = q.lower()
+    suggestions: list[dict] = []
+    seen: set[str] = set()
+
+    def add(label: str, value: str, kind: str, doc_id: int | None = None) -> None:
+        key = f"{kind}|{value.lower()}"
+        if key in seen:
+            return
+        if q_lower not in value.lower() and q_lower not in label.lower():
+            return
+        seen.add(key)
+        suggestions.append(
+            {
+                "label": label,
+                "value": value,
+                "kind": kind,
+                "document_id": doc_id,
+            }
+        )
+
+    for folder in trash_folders:
+        name = folder_display_name(folder.name)
+        add(name, name, "folder", None)
+        for token in re.split(r"[_\-\s.]+", name):
+            if len(token) >= 2:
+                add(token, token, "keyword", None)
+
+    for doc in trash_documents:
+        name = doc.original_filename or ""
+        stem = Path(name).stem
+        add(name, name, "file", doc.id)
+        if preview_kind(doc) == "video":
+            continue
+        if stem and stem.lower() != name.lower():
+            add(stem, stem, "keyword", doc.id)
+        for token in re.split(r"[_\-\s.]+", stem):
+            if len(token) >= 2:
+                add(token, token, "keyword", doc.id)
+        camel_parts = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", stem)
+        for token in camel_parts:
+            if len(token) >= 2:
+                add(token, token, "keyword", doc.id)
+
+    if trash_documents:
+        trash_ids = [doc.id for doc in trash_documents]
+        term = f"%{q}%"
+        page_query = (
+            db.query(DocumentPage, Document)
+            .join(Document, Document.id == DocumentPage.document_id)
+            .filter(
+                Document.id.in_(trash_ids),
+                Document.status == DocumentStatus.READY.value,
+                DocumentPage.content.ilike(term),
+            )
+        )
+        for page, doc in page_query.limit(40).all():
+            if preview_kind(doc) == "video":
+                continue
+            for hit in _content_keyword_hits(page.content or "", q, limit=2):
+                add(hit, hit, "content", doc.id)
+                add(doc.original_filename, doc.original_filename, "file", doc.id)
+            if len(suggestions) >= limit * 4:
+                break
+
+    kind_rank = {"file": 0, "folder": 0, "content": 1, "keyword": 2}
+    suggestions.sort(
+        key=lambda item: (
+            kind_rank.get(item["kind"], 9),
+            item["label"].lower(),
+        )
+    )
+    return suggestions[:limit]
+
+
 def delete_document(db: Session, user: User, document: Document) -> None:
     """Permanently delete a document and its stored files."""
     version_paths = [

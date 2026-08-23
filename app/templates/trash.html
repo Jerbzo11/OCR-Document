@@ -57,9 +57,9 @@
 
 <section class="table-card">
   <div class="table-toolbar">
-    <form class="table-search" method="get" action="/trash">
+    <form class="table-search" method="get" action="/trash" data-suggest="1" data-suggest-scope="trash">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input type="search" name="q" value="{{ q or '' }}" placeholder="Search trash..." autocomplete="off">
+      <input type="search" name="q" value="{{ q or '' }}" placeholder="Search trash by name or content..." autocomplete="off">
     </form>
     <div class="toolbar-filters">
       {% include "partials/view_toggle.html" %}

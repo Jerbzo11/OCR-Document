@@ -72,9 +72,11 @@
           const kind =
             item.kind === "file"
               ? "Document"
-              : item.kind === "content"
-                ? "In file content"
-                : "Keyword";
+              : item.kind === "folder"
+                ? "Folder"
+                : item.kind === "content"
+                  ? "In file content"
+                  : "Keyword";
           return (
             '<button type="button" class="search-suggest-item" data-index="' +
             index +
